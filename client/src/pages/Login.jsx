@@ -73,7 +73,7 @@ export default function Login() {
           <Alert tone="info" title="First-time setup">
             No account exists yet.{' '}
             <Link to="/register" className="font-medium text-[var(--accent)] underline underline-offset-2">
-              Create the administrator account
+              Create the IT Administrator account
             </Link>
             .
           </Alert>

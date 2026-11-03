@@ -74,7 +74,9 @@ export function StatusBadge({ status, label }) {
   if (status === 'Disabled') return <Badge tone="neutral">Disabled</Badge>
   if (status === 'Active') return <Badge tone="granted">Active</Badge>
   if (status === 'Issued') return <Badge tone="granted">Issued</Badge>
-  if (status === 'Draft' || status === 'draft') return <Badge tone="warn">Draft</Badge>
+  if (status === 'Draft' || status === 'draft') {
+    return <Badge tone={label?.toLowerCase().includes('submit') ? 'accent' : 'warn'}>{label || 'Draft'}</Badge>
+  }
   if (status === 'Complete' || status === 'complete') return <Badge tone="granted">{label || 'Complete'}</Badge>
   return <Badge tone="neutral">{status}</Badge>
 }

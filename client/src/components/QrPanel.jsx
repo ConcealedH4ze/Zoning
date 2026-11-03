@@ -38,8 +38,7 @@ export default function QrPanel({ qr, docNo, moduleKey, recordId, draft = false,
         <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--surface-2)] px-3.5 py-8 text-center">
           <p className="text-[13.5px] font-medium text-[var(--ink-2)]">QR available once completed</p>
           <p className="mx-auto mt-1 max-w-[34ch] text-[12.5px] leading-relaxed text-[var(--ink-3)]">
-            A draft is not a valid document. Mark it complete to generate the verification code and print label, or
-            enable <span className="font-medium">During drafting</span> in the form.
+            A QR code will automatically be generated once the Zoning Administrator completes this record.
           </p>
         </div>
       </SectionCard>

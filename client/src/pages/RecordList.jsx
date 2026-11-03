@@ -26,6 +26,16 @@ const emptyFilters = { q: '', from: '', to: '', classification_id: '', decision:
 function DraftMeta({ row }) {
   if (row.status !== 'draft') return null
   const missing = row.missing_fields?.length || 0
+  if (missing === 0) {
+    return (
+      <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--ink-3)]">
+        <span className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 font-medium text-[var(--accent)]">
+          Submitted to ZA
+        </span>
+        {row.updated_by_name ? <span>by {row.updated_by_name}</span> : null}
+      </span>
+    )
+  }
   return (
     <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--ink-3)]">
       <span className="rounded-full bg-[var(--warn-soft)] px-1.5 py-0.5 font-medium text-[var(--warn)]">
@@ -367,13 +377,10 @@ export default function RecordList({ moduleKey }) {
   }
 
   const summary = data?.summary || { count: 0, draftCount: 0, completeCount: 0, totalCollection: 0 }
-  // "Submitted" and "Complete" are the same stored status, labelled by role.
   const views = [
     ['all', 'All', summary.count],
-    ['drafts', 'Drafts', summary.draftCount],
-    canViewZa
-      ? ['complete', 'Complete', summary.completeCount]
-      : ['submitted', 'Submitted', summary.completeCount],
+    ['drafts', canViewZa ? 'Drafts / Submissions' : 'Drafts', summary.draftCount],
+    ['complete', 'Complete', summary.completeCount],
     ...(canViewZa && config.decisionField
       ? [['awaiting', 'Awaiting decision', summary.awaitingDecision ?? 0]]
       : []),

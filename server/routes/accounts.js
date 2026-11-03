@@ -18,18 +18,19 @@ const router = express.Router()
 
 const usernamePattern = /^[A-Za-z0-9._-]{3,40}$/
 
-function validateRegistration(body) {
+function validateRegistration(body, isFirst = false) {
   const name = String(body?.name || '').trim()
   const username = String(body?.username || '').trim()
   const password = String(body?.password || '')
-  const role = String(body?.role || 'encoder')
+  const role = String(body?.role || (isFirst ? 'it_admin' : 'encoder'))
   const fieldErrors = {}
   if (name.length < 2) fieldErrors.name = 'Enter your full name.'
   if (name.length > 80) fieldErrors.name = 'Name is too long.'
   if (!usernamePattern.test(username)) fieldErrors.username = 'Use 3–40 letters, numbers, dots, dashes or underscores.'
   if (password.length < 8) fieldErrors.password = 'Use at least 8 characters.'
   if (password.length > 128) fieldErrors.password = 'Password is too long.'
-  if (!SELF_REGISTER_ROLES.includes(role)) fieldErrors.role = 'Choose the role you perform.'
+  const allowed = isFirst ? [...SELF_REGISTER_ROLES, 'it_admin', 'admin'] : SELF_REGISTER_ROLES
+  if (!allowed.includes(role)) fieldErrors.role = 'Choose the role you perform.'
   if (Object.keys(fieldErrors).length) {
     throw new HttpError(422, 'Please check the highlighted fields.', { code: 'validation', fieldErrors })
   }
@@ -52,13 +53,14 @@ router.get(
 router.post(
   '/register',
   wrap(async (req, res) => {
-    const { name, username, password, role } = validateRegistration(req.body)
+    const first = userCount() === 0
+    const { name, username, password, role } = validateRegistration(req.body, first)
     const normalized = username.toLowerCase()
     const existing = db.prepare('SELECT id FROM users WHERE username_norm = ?').get(normalized)
     if (existing) {
       throw new HttpError(409, 'That username is already taken.', { code: 'duplicate_username' })
     }
-    const first = userCount() === 0
+    const targetRole = first ? (req.body?.role === 'admin' ? 'admin' : 'it_admin') : role
     const now = nowIso()
     const hash = await hashPassword(password)
     const info = db
@@ -66,7 +68,7 @@ router.post(
         `INSERT INTO users (name, username, username_norm, password_hash, role, status, created_at, updated_at, approved_at, approved_by)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(name, username, normalized, hash, first ? 'admin' : role, first ? 'active' : 'pending', now, now, first ? now : null, null)
+      .run(name, username, normalized, hash, targetRole, first ? 'active' : 'pending', now, now, first ? now : null, null)
     const id = Number(info.lastInsertRowid)
     const row = db
       .prepare(
@@ -79,9 +81,10 @@ router.post(
 
     if (first) {
       await createSession(res, id)
+      const label = targetRole === 'it_admin' ? 'IT Administrator' : 'Administrator'
       res.status(201).json({
         status: 'active',
-        message: 'Administrator account created.',
+        message: `${label} account created.`,
         user: publicUser(row),
       })
       return

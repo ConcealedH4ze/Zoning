@@ -57,7 +57,7 @@ export default function Register() {
         name: form.name.trim(),
         username: form.username.trim(),
         password: form.password,
-        role: form.role || undefined,
+        role: setup?.needsSetup ? 'it_admin' : (form.role || undefined),
       })
       if (data.user) {
         navigate('/', { replace: true })
@@ -74,16 +74,16 @@ export default function Register() {
 
   return (
     <AuthLayout
-      title={setup?.needsSetup ? 'Set up the administrator' : 'Create an account'}
+      title={setup?.needsSetup ? 'Set up the IT Administrator' : 'Create an account'}
       description={
         setup?.needsSetup
-          ? 'This first account becomes the Administrator. It is the only account that can approve staff.'
+          ? 'This first account becomes the IT Administrator. You will be able to approve staff accounts and manage the system.'
           : 'Register with your real name and the role you perform. An administrator or IT Administrator approves the account.'
       }
     >
       <div className="mt-4 space-y-3">
         {setup?.needsSetup ? (
-          <Alert tone="info">You will be signed in immediately as the Administrator.</Alert>
+          <Alert tone="info">You will be signed in immediately as the IT Administrator.</Alert>
         ) : (
           <Alert tone="info">
             Accounts start pending. You cannot sign in until the account is approved with the role you chose below.
@@ -157,7 +157,7 @@ export default function Register() {
           />
         </Field>
         <Button variant="primary" type="submit" className="w-full" loading={busy}>
-          {setup?.needsSetup ? 'Create administrator' : 'Create account'}
+          {setup?.needsSetup ? 'Create IT Administrator' : 'Create account'}
         </Button>
       </form>
 

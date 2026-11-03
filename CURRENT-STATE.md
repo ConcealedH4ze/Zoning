@@ -201,7 +201,7 @@ Existing records become `complete` during migration and receive the safe `on_com
 - QR generated on demand (error correction M, 512 px data URL). The QR identity is the stable `/verify/:module/:id` URL built from the record ID and `BASE_URL`.
 - Complete payload: verification URL, document number, owner, date/status and “OCPDC Zoning”. Draft payload: verification URL, “DRAFT”, a not-a-valid-document warning and “OCPDC Zoning”; it contains no draft document number, owner, payment or remarks.
 - PNG download, copy, printable 90 × 55 mm label.
-- The **QR code generation** preference is ZA-only and is persisted per record (`on_complete` default, or `during_draft`), audited when changed. A new record shows “QR will be available after this draft is saved” until autosave creates it.
+- QR code generation is automatic upon completion/submission (default `on_complete`). The form UI preference toggle has been removed for a streamlined workflow.
 - Draft with `on_complete`: “QR available once completed”; the QR endpoint returns `409` and the print page refuses the draft.
 - Draft with `during_draft`: compact QR preview with a DRAFT badge, warning, PNG download and draft label. The draft label keeps the 90 × 55 mm size and adds a `DRAFT — NOT VALID` watermark, badge and footer.
 - `/verify/:module/:id` is public but LAN-IP restricted. A complete LC with a decision shows “Valid document” with limited fields; drafts and complete LCs without a decision show “Not valid yet”, a “still being prepared” message and no details; missing records show “Document not found.”

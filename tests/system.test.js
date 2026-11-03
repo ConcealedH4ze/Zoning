@@ -165,6 +165,7 @@ before(async () => {
     name: 'IT Administrator',
     username: 'IT_Admin_Test',
     password: 'AdminPass123!',
+    role: 'admin',
   })
   assert.equal(setup.status, 201, setup.text)
   assert.equal(setup.body.user.role, 'admin')

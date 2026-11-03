@@ -24,9 +24,9 @@ function validRole(role) {
 }
 
 function assertOtherAdminRemains(target) {
-  if (target.role !== 'admin' || target.status !== 'active') return
+  if (!['admin', 'it_admin'].includes(target.role) || target.status !== 'active') return
   const admins = db
-    .prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND status = 'active' AND id <> ?")
+    .prepare("SELECT COUNT(*) AS n FROM users WHERE role IN ('admin', 'it_admin') AND status = 'active' AND id <> ?")
     .get(target.id)
   if (Number(admins.n) === 0) {
     throw new HttpError(409, 'At least one active administrator must remain.', { code: 'last_admin' })

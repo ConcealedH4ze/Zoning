@@ -13,7 +13,6 @@ import { DocField, MoneyInput } from '../components/FormFields.jsx'
 import FormLayout, { FormSection } from '../components/FormLayout.jsx'
 import LcPicker from '../components/LcPicker.jsx'
 import ConflictDialog from '../components/ConflictDialog.jsx'
-import QrPreference from '../components/QrPreference.jsx'
 import { ZaFieldLock, ZaFieldLockProvider, useZaFieldLock } from '../components/ZaFieldLock.jsx'
 import { AutosaveStatus, DraftBanner } from '../components/DraftStatus.jsx'
 
@@ -324,8 +323,9 @@ export default function OPForm() {
     try {
       let result
       if (!recordId) {
-        result = await api.post('/op', { ...stripZa(parsed.data), status: mode === 'complete' ? 'complete' : 'draft' })
-      } else if (mode === 'complete') {
+        const targetStatus = canViewZa && mode === 'complete' ? 'complete' : 'draft'
+        result = await api.post('/op', { ...stripZa(parsed.data), status: targetStatus })
+      } else if (canViewZa && mode === 'complete') {
         result = await api.post(`/op/${recordId}/complete`, { ...stripZa(parsed.data), version: source?.version })
       } else {
         result = await api.put(`/op/${recordId}`, { ...stripZa(parsed.data), version: source?.version })
@@ -334,7 +334,7 @@ export default function OPForm() {
         mode === 'complete'
           ? canViewZa
             ? 'Occupancy Permit marked complete.'
-            : 'Submitted to ZA.'
+            : 'Submitted to Zoning Administrator.'
           : mode === 'save-complete'
             ? 'Occupancy Permit saved.'
             : 'Draft saved.',
@@ -420,7 +420,7 @@ export default function OPForm() {
             <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
               {!canViewZa && !isComplete ? (
                 <p className="w-full text-right text-[12px] leading-relaxed text-[var(--ink-3)]">
-                  Sends this to ZA for decision. You can still edit it afterwards.
+                  Sends this to Zoning Administrator for review and completion.
                 </p>
               ) : null}
               <Button
@@ -440,7 +440,7 @@ export default function OPForm() {
                     Save draft
                   </Button>
                   <Button variant="primary" onClick={() => submit('complete')} loading={saving === 'complete'}>
-                    {canViewZa ? 'Mark complete' : 'Submit'}
+                    {canViewZa ? 'Mark complete' : 'Submit to ZA'}
                   </Button>
                 </>
               )}
@@ -639,22 +639,6 @@ export default function OPForm() {
                 onChange={(event) => update('za_comment', event.target.value)}
               />
             </Field>
-          </FormSection>
-        ) : null}
-
-        {canViewZa ? (
-          <FormSection
-            title="QR code"
-            description="Choose when the verification code becomes available. A QR code never makes a draft valid."
-          >
-            <QrPreference
-              value={form.qr_generation_mode}
-              onChange={(value) => setForm((current) => ({ ...current, qr_generation_mode: value }))}
-              moduleKey="op"
-              recordId={recordId}
-              status={source?.status}
-              docNo={source?.doc_no}
-            />
           </FormSection>
         ) : null}
 

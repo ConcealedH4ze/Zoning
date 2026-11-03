@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, Copy, Pencil, RotateCcw, ShieldCheck, Trash2 } from 'lucide-react'
+import { ArrowLeft, CheckCircle2, Copy, Pencil, RotateCcw, ShieldCheck, Trash2 } from 'lucide-react'
 import { api } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
 import { useToast } from '../lib/toast.jsx'
@@ -194,7 +194,15 @@ export default function RecordDetail({ moduleKey }) {
               </h1>
               <StatusBadge
                 status={record.status}
-                label={!canViewZa && record.status === 'complete' ? 'Submitted' : undefined}
+                label={
+                  isDraft
+                    ? missing.length === 0
+                      ? canViewZa
+                        ? 'Submitted to ZA'
+                        : 'Submitted'
+                      : 'Draft'
+                    : undefined
+                }
               />
               {!isDraft && isLc && canViewZa ? <StatusBadge status={status} /> : null}
               {!isDraft && !isLc ? <Badge tone="granted">Issued</Badge> : null}
@@ -205,19 +213,19 @@ export default function RecordDetail({ moduleKey }) {
             </p>
             {isDraft ? (
               <p className="mt-1 text-[12.5px] leading-relaxed text-[var(--ink-3)]">
-                {record.created_by_name ? `Started by ${record.created_by_name}` : 'Shared draft'}
+                {record.created_by_name ? `Encoded by ${record.created_by_name}` : 'Shared draft'}
                 {record.updated_by_name && record.updated_by_name !== record.created_by_name
                   ? ` · last edited by ${record.updated_by_name}`
                   : ''}
                 {missing.length
                   ? ` · missing ${missing.length}: ${missing.join(', ')}`
                   : canViewZa
-                    ? ' · ready to complete'
-                    : ' · ready to submit'}
+                    ? ' · ready for ZA review & completion'
+                    : ' · submitted to Zoning Administrator'}
               </p>
             ) : record.completed_by_name ? (
               <p className="mt-1 text-[12.5px] text-[var(--ink-3)]">
-                {canViewZa ? 'Completed' : 'Submitted'} by {record.completed_by_name}
+                Completed by {record.completed_by_name}
                 {record.completed_at ? ` on ${formatDateTime(record.completed_at)}` : ''}
               </p>
             ) : null}
@@ -237,7 +245,15 @@ export default function RecordDetail({ moduleKey }) {
               </Button>
             ) : null}
             <Link to={`/${moduleKey}/${record.id}/edit`} className="btn btn-primary">
-              <Pencil size={14} /> {isDraft ? 'Continue draft' : 'Edit'}
+              {isDraft && canViewZa && missing.length === 0 ? (
+                <>
+                  <CheckCircle2 size={14} /> Review & Complete
+                </>
+              ) : (
+                <>
+                  <Pencil size={14} /> {isDraft ? (canViewZa ? 'Continue draft' : 'Edit submission') : 'Edit'}
+                </>
+              )}
             </Link>
           </div>
         </div>
