@@ -44,7 +44,7 @@ function DraftQrPreview({ moduleKey, recordId, docNo }) {
   return (
     <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--ink-2)]">
+        <p className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--ink-2)]">
           <QrCode size={14} /> Draft QR preview
         </p>
         <Button
@@ -63,14 +63,14 @@ function DraftQrPreview({ moduleKey, recordId, docNo }) {
       {open ? (
         <div className="mt-3 rounded-lg border border-[var(--warn-border)] bg-[var(--surface)] p-3">
           {state.status === 'loading' ? (
-            <div className="flex items-center justify-center gap-2 py-10 text-[12px] text-[var(--ink-3)]">
+            <div className="flex items-center justify-center gap-2 py-10 text-[13px] text-[var(--ink-3)]">
               <Spinner size={14} /> Generating the draft QR code…
             </div>
           ) : null}
 
           {state.status === 'error' ? (
             <div className="py-4 text-center">
-              <p className="text-[12px] text-[var(--danger)]">{state.message}</p>
+              <p className="text-[13px] text-[var(--danger)]">{state.message}</p>
               <Button size="sm" variant="secondary" className="mt-3" onClick={load}>
                 <RefreshCw size={13} /> Retry
               </Button>
@@ -88,7 +88,7 @@ function DraftQrPreview({ moduleKey, recordId, docNo }) {
               </div>
               <div className="min-w-0 flex-1">
                 <Badge tone="warn">DRAFT</Badge>
-                <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--warn)]">
+                <p className="mt-2 text-[12.5px] leading-relaxed text-[var(--warn)]">
                   This QR does not indicate an approved or valid document.
                 </p>
                 <div className="mt-3 flex flex-wrap gap-2">
@@ -149,8 +149,8 @@ export default function QrPreference({ value, onChange, moduleKey, recordId, sta
                 className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent)]"
               />
               <span className="min-w-0">
-                <span className="block text-[12.5px] font-medium text-[var(--ink)]">{option.label}</span>
-                <span className="mt-0.5 block text-[11.5px] leading-relaxed text-[var(--ink-3)]">{option.hint}</span>
+                <span className="block text-[13.5px] font-medium text-[var(--ink)]">{option.label}</span>
+                <span className="mt-0.5 block text-[12.5px] leading-relaxed text-[var(--ink-3)]">{option.hint}</span>
               </span>
             </label>
           )
@@ -162,7 +162,7 @@ export default function QrPreference({ value, onChange, moduleKey, recordId, sta
       </p>
 
       {mode === 'during_draft' && !recordId ? (
-        <p className="mt-3 flex items-start gap-2 rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2.5 text-[11.5px] leading-relaxed text-[var(--warn)]">
+        <p className="mt-3 flex items-start gap-2 rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2.5 text-[12.5px] leading-relaxed text-[var(--warn)]">
           <QrCode size={14} className="mt-0.5 shrink-0" />
           QR will be available after this draft is saved.
         </p>
@@ -175,7 +175,7 @@ export default function QrPreference({ value, onChange, moduleKey, recordId, sta
       ) : null}
 
       {mode === 'during_draft' && recordId && status === 'complete' ? (
-        <p className="mt-3 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+        <p className="mt-3 text-[12.5px] leading-relaxed text-[var(--ink-3)]">
           This record is complete. View the QR code and print label on the{' '}
           <Link to={`/${moduleKey}/${recordId}`} className="font-medium text-[var(--accent)] hover:underline">
             record page

@@ -5,7 +5,7 @@ import { requireAuth, requireRole } from '../auth.js'
 import { wrap } from '../util.js'
 
 const router = express.Router()
-router.use(requireAuth, requireRole('admin'))
+router.use(requireAuth, requireRole('admin', 'it_admin'))
 
 router.get(
   '/overview',

@@ -171,9 +171,10 @@ export const BASELINE_SQL = `
 
 export const ROLES = [
   ['admin', 'Administrator', 1],
-  ['za', 'Zoning Administrator', 2],
-  ['encoder', 'Encoder', 3],
-  ['monitoring', 'Monitoring', 4],
+  ['it_admin', 'IT Administrator', 2],
+  ['za', 'Zoning Administrator', 3],
+  ['encoder', 'Encoder', 4],
+  ['monitoring', 'Monitoring', 5],
 ]
 
 export const CLASSIFICATIONS = [

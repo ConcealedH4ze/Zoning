@@ -8,24 +8,41 @@ import { useToast } from '../lib/toast.jsx'
 import { MODULES } from '../modules.js'
 import { cx, formatNumber, todayISO } from '../lib/format.js'
 import { mergeRemoteFields, useRecordAutosave, useRecordLive } from '../lib/live.js'
-import { Alert, Button, Field, Input, Select, SkeletonBlock, Textarea, ZaReadOnly } from '../components/ui.jsx'
+import { Alert, Button, Field, Input, Select, SkeletonBlock, Textarea } from '../components/ui.jsx'
 import { DocField, MoneyInput, NumberInput } from '../components/FormFields.jsx'
 import { BarangayPicker } from '../components/BarangayPicker.jsx'
 import FormLayout, { FormSection } from '../components/FormLayout.jsx'
 import ConflictDialog from '../components/ConflictDialog.jsx'
 import QrPreference from '../components/QrPreference.jsx'
+import { ZaFieldLock, ZaFieldLockProvider, useZaFieldLock } from '../components/ZaFieldLock.jsx'
 import { AutosaveStatus, DraftBanner } from '../components/DraftStatus.jsx'
 
 const config = MODULES.zc
 const fieldLabels = { ...config.missingFieldLabels, areas: 'Area per Classification' }
 
+// Non-ZA fields that a ZA must confirm before changing a saved value.
+const LOCK_FIELDS = [
+  'doc_no',
+  'registered_owner',
+  'lot_no',
+  'oct_tct_td_no',
+  'total_area',
+  'barangay_id',
+  'tax_declaration_classification',
+  'existing_classification_id',
+  'or_no',
+  'date_issued',
+  'amount_paid',
+]
+
 let areaSequence = 0
 const keptSum = (areas) =>
   areas.reduce((sum, area) => sum + (Number(String(area.area).replace(/[,\s]/g, '')) || 0), 0)
-const newArea = (classification = '', area = '') => ({
+const newArea = (classification = '', area = '', saved = false) => ({
   key: `area-${++areaSequence}`,
   classification_id: classification ? String(classification) : '',
   area,
+  saved,
 })
 
 const emptyForm = () => ({
@@ -63,7 +80,7 @@ function toForm(record, duplicate = false) {
     remarks: duplicate ? '' : record.remarks || '',
     qr_generation_mode: duplicate ? 'on_complete' : record.qr_generation_mode || 'on_complete',
     areas: record.areas?.length
-      ? record.areas.map((area) => newArea(area.classification_id, Number(area.area).toFixed(2)))
+      ? record.areas.map((area) => newArea(area.classification_id, Number(area.area).toFixed(2), !duplicate))
       : [newArea()],
   }
 }
@@ -86,7 +103,7 @@ export default function ZCForm() {
   const navigate = useNavigate()
   const toast = useToast()
   const { permissions } = useAuth()
-  const canEditZa = Boolean(permissions?.canEditZaFields)
+  const canViewZa = Boolean(permissions?.canViewZaFields)
 
   const [recordId, setRecordId] = useState(id || null)
   const [form, setForm] = useState(emptyForm)
@@ -104,8 +121,16 @@ export default function ZCForm() {
   const barangayRef = useRef(null)
   const formRef = useRef(form)
   const sourceRef = useRef(source)
+  const openedExisting = useRef(Boolean(id))
   formRef.current = form
   sourceRef.current = source
+
+  const zaLock = useZaFieldLock({
+    enabled: canViewZa && openedExisting.current,
+    source,
+    recordId,
+    fields: LOCK_FIELDS,
+  })
 
   useEffect(() => {
     let alive = true
@@ -207,9 +232,16 @@ export default function ZCForm() {
       area: String(area.area).trim() === '' ? null : area.area,
     }))
 
+  const stripZa = (data) => {
+    if (canViewZa) return data
+    const next = { ...data }
+    for (const key of config.zaFields) delete next[key]
+    return next
+  }
+
   const payload = (() => {
     const { version: _version, ...fields } = form
-    return { ...fields, areas: cleanAreas }
+    return stripZa({ ...fields, areas: cleanAreas })
   })()
 
   const applyRemote = (remote) => {
@@ -306,7 +338,7 @@ export default function ZCForm() {
     if (String(resolved.id) !== String(form.barangay_id)) {
       setForm((current) => ({ ...current, barangay_id: resolved.id }))
     }
-    const submission = { ...payload, barangay_id: resolved.id }
+    const submission = stripZa({ ...payload, barangay_id: resolved.id })
     const completing = mode === 'complete' || mode === 'save-complete'
     const parsed = (completing ? zcSchema : zcDraftSchema).safeParse(submission)
     if (!parsed.success) {
@@ -334,15 +366,17 @@ export default function ZCForm() {
     try {
       let result
       if (!recordId) {
-        result = await api.post('/zc', { ...parsed.data, status: mode === 'complete' ? 'complete' : 'draft' })
+        result = await api.post('/zc', { ...stripZa(parsed.data), status: mode === 'complete' ? 'complete' : 'draft' })
       } else if (mode === 'complete') {
-        result = await api.post(`/zc/${recordId}/complete`, { ...parsed.data, version: source?.version })
+        result = await api.post(`/zc/${recordId}/complete`, { ...stripZa(parsed.data), version: source?.version })
       } else {
-        result = await api.put(`/zc/${recordId}`, { ...parsed.data, version: source?.version })
+        result = await api.put(`/zc/${recordId}`, { ...stripZa(parsed.data), version: source?.version })
       }
       toast(
         mode === 'complete'
-          ? 'Zoning Certificate marked complete.'
+          ? canViewZa
+            ? 'Zoning Certificate marked complete.'
+            : 'Submitted to ZA.'
           : mode === 'save-complete'
             ? 'Zoning Certificate saved.'
             : 'Draft saved.',
@@ -389,7 +423,7 @@ export default function ZCForm() {
   }
 
   return (
-    <>
+    <ZaFieldLockProvider value={zaLock}>
       <FormLayout
         backTo={recordId ? `/zc/${recordId}` : '/zc'}
         backLabel={recordId ? source?.doc_no || 'Untitled draft' : 'Zoning Certificates'}
@@ -411,9 +445,10 @@ export default function ZCForm() {
               notice={liveNotice}
               onReload={reload}
               disabled={Boolean(saving)}
+              canViewZa={canViewZa}
             />
             {!source ? (
-              <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+              <p className="mt-2 text-[12.5px] leading-relaxed text-[var(--ink-3)]">
                 Enter a document number or registered owner to start the draft. Areas can be added later.
               </p>
             ) : null}
@@ -429,6 +464,11 @@ export default function ZCForm() {
               <AutosaveStatus state={autosave} disabled={!autosaveEnabled || barangayDirty} />
             </div>
             <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
+              {!canViewZa && !isComplete ? (
+                <p className="w-full text-right text-[12px] leading-relaxed text-[var(--ink-3)]">
+                  Sends this to ZA for decision. You can still edit it afterwards.
+                </p>
+              ) : null}
               <Button
                 variant="secondary"
                 onClick={() => navigate(recordId ? `/zc/${recordId}` : '/zc')}
@@ -446,7 +486,7 @@ export default function ZCForm() {
                     Save draft
                   </Button>
                   <Button variant="primary" onClick={() => submit('complete')} loading={saving === 'complete'}>
-                    Mark complete
+                    {canViewZa ? 'Mark complete' : 'Submit'}
                   </Button>
                 </>
               )}
@@ -455,68 +495,82 @@ export default function ZCForm() {
         }
       >
         <FormSection title="Certificate" description="The certificate number, issue date and registered owner.">
-          <DocField
-            modulePath="/zc"
-            label="Zoning Certificate No."
-            value={form.doc_no}
-            onChange={(value) => update('doc_no', value)}
-            error={errors.doc_no}
-            lastDocNo={lastDocNo}
-            duplicate={duplicate}
-          />
-          <Field label="Date Issued" htmlFor="date_issued" required error={errors.date_issued}>
-            <Input
-              id="date_issued"
-              type="date"
-              value={form.date_issued}
-              invalid={Boolean(errors.date_issued)}
-              onChange={(event) => update('date_issued', event.target.value)}
+          <ZaFieldLock field="doc_no" label="Zoning Certificate No.">
+            <DocField
+              modulePath="/zc"
+              label="Zoning Certificate No."
+              value={form.doc_no}
+              onChange={(value) => update('doc_no', value)}
+              error={errors.doc_no}
+              lastDocNo={lastDocNo}
+              duplicate={duplicate}
             />
+          </ZaFieldLock>
+          <Field label="Date Issued" htmlFor="date_issued" required error={errors.date_issued}>
+            <ZaFieldLock field="date_issued" label="Date Issued">
+              <Input
+                id="date_issued"
+                type="date"
+                value={form.date_issued}
+                invalid={Boolean(errors.date_issued)}
+                onChange={(event) => update('date_issued', event.target.value)}
+              />
+            </ZaFieldLock>
           </Field>
           <Field label="Registered Owner" htmlFor="registered_owner" required error={errors.registered_owner}>
-            <Input
-              id="registered_owner"
-              value={form.registered_owner}
-              invalid={Boolean(errors.registered_owner)}
-              onChange={(event) => update('registered_owner', event.target.value)}
-            />
+            <ZaFieldLock field="registered_owner" label="Registered Owner">
+              <Input
+                id="registered_owner"
+                value={form.registered_owner}
+                invalid={Boolean(errors.registered_owner)}
+                onChange={(event) => update('registered_owner', event.target.value)}
+              />
+            </ZaFieldLock>
           </Field>
         </FormSection>
 
         <FormSection title="Property" description="Title, location and classification of the property.">
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Lot No." htmlFor="lot_no" error={errors.lot_no}>
-              <Input id="lot_no" value={form.lot_no} onChange={(event) => update('lot_no', event.target.value)} />
+              <ZaFieldLock field="lot_no" label="Lot No.">
+                <Input id="lot_no" value={form.lot_no} onChange={(event) => update('lot_no', event.target.value)} />
+              </ZaFieldLock>
             </Field>
             <Field label="OCT / TCT / TD No." htmlFor="oct_tct_td_no" error={errors.oct_tct_td_no}>
-              <Input
-                id="oct_tct_td_no"
-                value={form.oct_tct_td_no}
-                onChange={(event) => update('oct_tct_td_no', event.target.value)}
-              />
+              <ZaFieldLock field="oct_tct_td_no" label="OCT / TCT / TD No.">
+                <Input
+                  id="oct_tct_td_no"
+                  value={form.oct_tct_td_no}
+                  onChange={(event) => update('oct_tct_td_no', event.target.value)}
+                />
+              </ZaFieldLock>
             </Field>
           </div>
           <Field label="Total Area (sq. m.)" htmlFor="total_area" required error={errors.total_area}>
-            <NumberInput
-              id="total_area"
-              value={form.total_area}
-              invalid={Boolean(errors.total_area)}
-              onChange={(value) => update('total_area', value)}
-            />
+            <ZaFieldLock field="total_area" label="Total Area">
+              <NumberInput
+                id="total_area"
+                value={form.total_area}
+                invalid={Boolean(errors.total_area)}
+                onChange={(value) => update('total_area', value)}
+              />
+            </ZaFieldLock>
           </Field>
           <Field label="Property Location" htmlFor="barangay_number" required>
-            <BarangayPicker
-              ref={barangayRef}
-              value={form.barangay_id}
-              barangays={lookups.barangays}
-              error={errors.barangay_id}
-              onSelect={(nextId) => {
-                setForm((current) => ({ ...current, barangay_id: nextId }))
-                setErrors((current) => ({ ...current, barangay_id: undefined }))
-              }}
-              onLookupsChange={(next) => setLookups((current) => ({ ...current, barangays: next }))}
-              onDirtyChange={setBarangayDirty}
-            />
+            <ZaFieldLock field="barangay_id" label="Property Location">
+              <BarangayPicker
+                ref={barangayRef}
+                value={form.barangay_id}
+                barangays={lookups.barangays}
+                error={errors.barangay_id}
+                onSelect={(nextId) => {
+                  setForm((current) => ({ ...current, barangay_id: nextId }))
+                  setErrors((current) => ({ ...current, barangay_id: undefined }))
+                }}
+                onLookupsChange={(next) => setLookups((current) => ({ ...current, barangays: next }))}
+                onDirtyChange={setBarangayDirty}
+              />
+            </ZaFieldLock>
           </Field>
           <Field
             label="Classification in the Tax Declaration"
@@ -524,13 +578,15 @@ export default function ZCForm() {
             error={errors.tax_declaration_classification}
             hint="Free text, with suggestions from the classification list."
           >
-            <Input
-              id="tax_declaration_classification"
-              list="zc-classifications"
-              autoComplete="off"
-              value={form.tax_declaration_classification}
-              onChange={(event) => update('tax_declaration_classification', event.target.value)}
-            />
+            <ZaFieldLock field="tax_declaration_classification" label="Classification in the Tax Declaration">
+              <Input
+                id="tax_declaration_classification"
+                list="zc-classifications"
+                autoComplete="off"
+                value={form.tax_declaration_classification}
+                onChange={(event) => update('tax_declaration_classification', event.target.value)}
+              />
+            </ZaFieldLock>
             <datalist id="zc-classifications">
               {lookups.classifications.map((item) => (
                 <option key={item.id} value={item.name} />
@@ -542,19 +598,21 @@ export default function ZCForm() {
             htmlFor="existing_classification_id"
             error={errors.existing_classification_id}
           >
-            <Select
-              id="existing_classification_id"
-              value={form.existing_classification_id}
-              onChange={(event) => update('existing_classification_id', event.target.value)}
-            >
-              <option value="">Select classification…</option>
-              {classificationOptions.map((item) => (
-                <option key={item.id} value={String(item.id)}>
-                  {item.name}
-                  {item.active ? '' : ' (inactive)'}
-                </option>
-              ))}
-            </Select>
+            <ZaFieldLock field="existing_classification_id" label="Existing Classification">
+              <Select
+                id="existing_classification_id"
+                value={form.existing_classification_id}
+                onChange={(event) => update('existing_classification_id', event.target.value)}
+              >
+                <option value="">Select classification…</option>
+                {classificationOptions.map((item) => (
+                  <option key={item.id} value={String(item.id)}>
+                    {item.name}
+                    {item.active ? '' : ' (inactive)'}
+                  </option>
+                ))}
+              </Select>
+            </ZaFieldLock>
           </Field>
         </FormSection>
 
@@ -562,7 +620,7 @@ export default function ZCForm() {
           title="Area per Classification"
           description="One row per classification. A mismatch with the total area is a warning, not a block."
         >
-          <div className="hidden grid-cols-[minmax(0,1fr)_120px_36px] gap-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-3)] sm:grid">
+          <div className="hidden grid-cols-[minmax(0,1fr)_120px_36px] gap-2 text-[11.5px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-3)] sm:grid">
             <span>Classification</span>
             <span>Area (sq. m.)</span>
             <span />
@@ -578,51 +636,61 @@ export default function ZCForm() {
               const areaError = errors[`areas.${index}.area`]
               return (
                 <div key={area.key} className="rounded-lg border border-[var(--border)] p-2.5 sm:border-0 sm:p-0">
-                  <div className="grid grid-cols-[minmax(0,1fr)_110px_36px] items-start gap-2">
-                    <Select
-                      aria-label={`Classification for row ${index + 1}`}
-                      value={area.classification_id}
-                      invalid={Boolean(classError)}
-                      onChange={(event) => updateArea(index, 'classification_id', event.target.value)}
-                    >
-                      <option value="">Classification…</option>
-                      {lookups.classifications
-                        .filter((item) => item.active || String(item.id) === area.classification_id)
-                        .filter((item) => !used.has(String(item.id)))
-                        .map((item) => (
-                          <option key={item.id} value={String(item.id)}>
-                            {item.name}
-                          </option>
-                        ))}
-                    </Select>
-                    <NumberInput
-                      aria-label={`Area for row ${index + 1}`}
-                      value={area.area}
-                      invalid={Boolean(areaError)}
-                      onChange={(value) => updateArea(index, 'area', value)}
-                    />
-                    <button
-                      type="button"
-                      className="icon-btn mt-1.5"
-                      onClick={() => removeArea(index)}
-                      aria-label={`Remove row ${index + 1}`}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
+                  <ZaFieldLock
+                    field={area.key}
+                    label={`Area per Classification row ${index + 1}`}
+                    saved={area.saved}
+                  >
+                    <div className="grid grid-cols-[minmax(0,1fr)_110px_36px] items-start gap-2">
+                      <Select
+                        aria-label={`Classification for row ${index + 1}`}
+                        value={area.classification_id}
+                        invalid={Boolean(classError)}
+                        onChange={(event) => updateArea(index, 'classification_id', event.target.value)}
+                      >
+                        <option value="">Classification…</option>
+                        {lookups.classifications
+                          .filter((item) => item.active || String(item.id) === area.classification_id)
+                          .filter((item) => !used.has(String(item.id)))
+                          .map((item) => (
+                            <option key={item.id} value={String(item.id)}>
+                              {item.name}
+                            </option>
+                          ))}
+                      </Select>
+                      <NumberInput
+                        aria-label={`Area for row ${index + 1}`}
+                        value={area.area}
+                        invalid={Boolean(areaError)}
+                        onChange={(value) => updateArea(index, 'area', value)}
+                      />
+                      <button
+                        type="button"
+                        className="icon-btn mt-1.5"
+                        onClick={() => removeArea(index)}
+                        aria-label={`Remove row ${index + 1}`}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </ZaFieldLock>
                   {classError || areaError ? <p className="field-error">{classError || areaError}</p> : null}
                 </div>
               )
             })}
           </div>
           <div>
-            <Button variant="secondary" size="sm" onClick={() => setForm((current) => ({ ...current, areas: [...current.areas, newArea()] }))}>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setForm((current) => ({ ...current, areas: [...current.areas, newArea()] }))}
+            >
               <Plus size={13} /> Add classification
             </Button>
           </div>
           <div
             className={cx(
-              'flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-[12px]',
+              'flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-[13px]',
               mismatch
                 ? 'border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]'
                 : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--ink-2)]',
@@ -645,21 +713,25 @@ export default function ZCForm() {
         <FormSection title="Payment" description="Official receipt details for the certificate fees.">
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="OR No." htmlFor="or_no" error={errors.or_no}>
-              <Input id="or_no" value={form.or_no} onChange={(event) => update('or_no', event.target.value)} />
+              <ZaFieldLock field="or_no" label="OR No.">
+                <Input id="or_no" value={form.or_no} onChange={(event) => update('or_no', event.target.value)} />
+              </ZaFieldLock>
             </Field>
             <Field label="Amount Paid" htmlFor="amount_paid" error={errors.amount_paid}>
-              <MoneyInput
-                id="amount_paid"
-                value={form.amount_paid}
-                invalid={Boolean(errors.amount_paid)}
-                onChange={(value) => update('amount_paid', value)}
-              />
+              <ZaFieldLock field="amount_paid" label="Amount Paid">
+                <MoneyInput
+                  id="amount_paid"
+                  value={form.amount_paid}
+                  invalid={Boolean(errors.amount_paid)}
+                  onChange={(value) => update('amount_paid', value)}
+                />
+              </ZaFieldLock>
             </Field>
           </div>
         </FormSection>
 
-        <FormSection title="Remarks" description="Reserved for the Zoning Administrator. Every change is audited.">
-          {canEditZa ? (
+        {canViewZa ? (
+          <FormSection title="Remarks" description="Reserved for the Zoning Administrator. Every change is audited.">
             <Field
               label="Remarks (Zoning Administrator use only)"
               htmlFor="remarks"
@@ -667,24 +739,24 @@ export default function ZCForm() {
             >
               <Textarea id="remarks" value={form.remarks} onChange={(event) => update('remarks', event.target.value)} />
             </Field>
-          ) : (
-            <ZaReadOnly value={form.remarks} />
-          )}
-        </FormSection>
+          </FormSection>
+        ) : null}
 
-        <FormSection
-          title="QR code"
-          description="Choose when the verification code becomes available. A QR code never makes a draft valid."
-        >
-          <QrPreference
-            value={form.qr_generation_mode}
-            onChange={(value) => setForm((current) => ({ ...current, qr_generation_mode: value }))}
-            moduleKey="zc"
-            recordId={recordId}
-            status={source?.status}
-            docNo={source?.doc_no}
-          />
-        </FormSection>
+        {canViewZa ? (
+          <FormSection
+            title="QR code"
+            description="Choose when the verification code becomes available. A QR code never makes a draft valid."
+          >
+            <QrPreference
+              value={form.qr_generation_mode}
+              onChange={(value) => setForm((current) => ({ ...current, qr_generation_mode: value }))}
+              moduleKey="zc"
+              recordId={recordId}
+              status={source?.status}
+              docNo={source?.doc_no}
+            />
+          </FormSection>
+        ) : null}
 
         {Object.values(errors).some(Boolean) ? (
           <Alert tone="danger" title="Some fields need attention">
@@ -700,6 +772,6 @@ export default function ZCForm() {
         onReload={reload}
         onKeepMine={keepMine}
       />
-    </>
+    </ZaFieldLockProvider>
   )
 }

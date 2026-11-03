@@ -36,8 +36,8 @@ export default function QrPanel({ qr, docNo, moduleKey, recordId, draft = false,
     return (
       <SectionCard title="QR code" description="Available once the record is complete.">
         <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--surface-2)] px-3.5 py-8 text-center">
-          <p className="text-[12.5px] font-medium text-[var(--ink-2)]">QR available once completed</p>
-          <p className="mx-auto mt-1 max-w-[34ch] text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+          <p className="text-[13.5px] font-medium text-[var(--ink-2)]">QR available once completed</p>
+          <p className="mx-auto mt-1 max-w-[34ch] text-[12.5px] leading-relaxed text-[var(--ink-3)]">
             A draft is not a valid document. Mark it complete to generate the verification code and print label, or
             enable <span className="font-medium">During drafting</span> in the form.
           </p>
@@ -60,7 +60,7 @@ export default function QrPanel({ qr, docNo, moduleKey, recordId, draft = false,
             <div className="skeleton h-[188px] w-[188px]" />
           )}
         </div>
-        <p className="mt-3 rounded-md bg-[var(--warn-soft)] px-2.5 py-2 text-center text-[11px] leading-relaxed text-[var(--warn)]">
+        <p className="mt-3 rounded-md bg-[var(--warn-soft)] px-2.5 py-2 text-center text-[12px] leading-relaxed text-[var(--warn)]">
           This QR does not indicate an approved or valid document.
         </p>
         <div className="mt-3 grid grid-cols-2 gap-2">
@@ -87,7 +87,7 @@ export default function QrPanel({ qr, docNo, moduleKey, recordId, draft = false,
           <div className="skeleton h-[188px] w-[188px]" />
         )}
       </div>
-      <p className="mt-3 break-words text-center text-[10.5px] leading-relaxed text-[var(--ink-3)]">
+      <p className="mt-3 break-words text-center text-[11.5px] leading-relaxed text-[var(--ink-3)]">
         {qr?.content ? 'Contains the verification link and a plain-text summary for scans outside the network.' : 'Generating…'}
       </p>
       <div className="mt-3 grid grid-cols-2 gap-2">

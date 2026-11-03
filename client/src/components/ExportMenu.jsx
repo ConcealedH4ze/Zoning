@@ -67,25 +67,25 @@ export default function ExportMenu({ moduleKey, params }) {
         >
           <button
             type="button"
-            className="flex w-full items-center justify-between px-3 py-2.5 text-left text-[12.5px] hover:bg-[var(--surface-2)]"
+            className="flex w-full items-center justify-between px-3 py-2.5 text-left text-[13.5px] hover:bg-[var(--surface-2)]"
             onClick={() => run('xlsx')}
             disabled={Boolean(busy)}
             role="menuitem"
           >
             Excel workbook
-            <span className="text-[10.5px] text-[var(--ink-3)]">.xlsx</span>
+            <span className="text-[11.5px] text-[var(--ink-3)]">.xlsx</span>
           </button>
           <button
             type="button"
-            className="flex w-full items-center justify-between px-3 py-2.5 text-left text-[12.5px] hover:bg-[var(--surface-2)]"
+            className="flex w-full items-center justify-between px-3 py-2.5 text-left text-[13.5px] hover:bg-[var(--surface-2)]"
             onClick={() => run('csv')}
             disabled={Boolean(busy)}
             role="menuitem"
           >
             Comma separated
-            <span className="text-[10.5px] text-[var(--ink-3)]">.csv</span>
+            <span className="text-[11.5px] text-[var(--ink-3)]">.csv</span>
           </button>
-          <label className="mt-1 flex cursor-pointer items-center gap-2 border-t border-[var(--border)] px-3 py-2.5 text-[11.5px] text-[var(--ink-2)]">
+          <label className="mt-1 flex cursor-pointer items-center gap-2 border-t border-[var(--border)] px-3 py-2.5 text-[12.5px] text-[var(--ink-2)]">
             <input
               type="checkbox"
               className="h-3.5 w-3.5 accent-[var(--accent)]"

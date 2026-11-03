@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { api } from './api.js'
+import { clearZaBypass } from './zaLock.js'
 
 const AuthContext = createContext(null)
 
@@ -58,6 +59,8 @@ export function AuthProvider({ children }) {
     } catch {
       /* the local session is cleared regardless */
     }
+    // The ZA lock reminder choice never outlives the session.
+    clearZaBypass()
     setUser(null)
     setExpired(false)
   }, [])

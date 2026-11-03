@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import ExcelJS from 'exceljs'
-import { MODULES, allRecords, createRecord } from './modules.js'
+import { MODULES, allRecords, createRecord, zaOnlyFieldsFor } from './modules.js'
 import { config } from './config.js'
 import { db } from './db.js'
 import { previewNewBarangays, resolveImportedBarangay } from './barangays.js'
@@ -55,7 +55,7 @@ function toCsv(mod, records, columns) {
 
 async function toXlsx(mod, records, columns) {
   const workbook = new ExcelJS.Workbook()
-  workbook.creator = 'LGU Laoag — Zoning Encoding System'
+  workbook.creator = 'OCPDC Zoning — City of Laoag'
   workbook.created = new Date()
   const sheetName = mod.label.slice(0, 31)
   const sheet = workbook.addWorksheet(sheetName, { views: [{ state: 'frozen', ySplit: 1 }] })
@@ -114,13 +114,16 @@ async function toXlsx(mod, records, columns) {
   return Buffer.from(await workbook.xlsx.writeBuffer())
 }
 
-export async function buildExport(key, params, format = 'xlsx') {
+export async function buildExport(key, params, format = 'xlsx', user = null) {
   const mod = MODULES[key]
   const includeDrafts = params.includeDrafts === '1' || params.includeDrafts === 1 || params.includeDrafts === true
-  const records = allRecords(key, { ...params, includeDrafts })
+  const records = allRecords(key, { ...params, includeDrafts }, user)
+  // Monitoring never receives the ZA columns, with or without drafts.
+  const hidden = user?.role === 'za' ? [] : zaOnlyFieldsFor(key)
+  const baseColumns = mod.exportColumns.filter((column) => !hidden.includes(column.key))
   const columns = includeDrafts
-    ? [...mod.exportColumns, { key: 'status', label: 'Status', type: 'status' }]
-    : mod.exportColumns
+    ? [...baseColumns, { key: 'status', label: 'Status', type: 'status' }]
+    : baseColumns
   const body = format === 'csv' ? toCsv(mod, records, columns) : await toXlsx(mod, records, columns)
   const extension = format === 'csv' ? 'csv' : 'xlsx'
   const filename = `Laoag_${mod.plural.replace(/\s+/g, '_')}_${localDateIso()}${includeDrafts ? '_with_drafts' : ''}.${extension}`

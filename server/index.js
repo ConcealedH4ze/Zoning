@@ -38,7 +38,7 @@ app.use(express.json({ limit: '2mb' }))
 app.use(cookieParser())
 
 app.get('/api/health', (req, res) => {
-  res.json({ ok: true, app: 'LGU Laoag Zoning Encoding System', time: new Date().toISOString() })
+  res.json({ ok: true, app: 'OCPDC Zoning', time: new Date().toISOString() })
 })
 
 app.use('/api/auth', accounts)
@@ -65,13 +65,16 @@ if (fs.existsSync(config.distDir)) {
 
 app.get('*', (req, res, next) => {
   if (req.path.startsWith('/api/')) return next()
+  // Hashed assets are immutable, but the HTML shell must never be reused: a
+  // cached shell keeps loading an old bundle after a rebuild.
+  res.setHeader('Cache-Control', 'no-store, must-revalidate')
   if (!fs.existsSync(indexHtml)) {
     res.status(200).type('html').send(`<!doctype html>
-      <html><head><meta charset="utf-8"><title>LGU Laoag — Zoning Encoding System</title>
+      <html><head><meta charset="utf-8"><title>OCPDC Zoning — City of Laoag</title>
       <style>body{font-family:system-ui,sans-serif;background:#faf9f6;color:#1b1a17;display:grid;place-items:center;height:100vh;margin:0}
       div{max-width:520px;padding:32px;border:1px solid #e5e2da;background:#fff;border-radius:10px}
       code{background:#f2f0e9;padding:2px 6px;border-radius:4px}</style></head>
-      <body><div><h1 style="font-size:20px;margin:0 0 12px">LGU Laoag Zoning Encoding System</h1>
+      <body><div><h1 style="font-size:20px;margin:0 0 12px">OCPDC Zoning</h1>
       <p style="color:#605c53;line-height:1.6">The server is running. The web interface has not been built yet.</p>
       <p style="color:#605c53;line-height:1.6">Run <code>npm run build</code> once, then restart with <code>npm start</code>. For development, open the Vite address printed by <code>npm run dev</code>.</p></div></body></html>`)
     return
@@ -108,7 +111,7 @@ startBackupScheduler({
 })
 
 const server = app.listen(config.port, config.host, () => {
-  console.log(`\nLGU Laoag — Zoning Encoding System`)
+  console.log(`\nOCPDC Zoning — City of Laoag`)
   console.log(`  Local:   http://localhost:${config.port}`)
   for (const entries of Object.values(os.networkInterfaces())) {
     for (const entry of entries || []) {

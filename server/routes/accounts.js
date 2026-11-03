@@ -11,6 +11,7 @@ import {
   userCount,
   verifyPassword,
 } from '../auth.js'
+import { SELF_REGISTER_ROLES } from '../../shared/schemas.js'
 import { HttpError, nowIso, wrap } from '../util.js'
 
 const router = express.Router()
@@ -21,30 +22,37 @@ function validateRegistration(body) {
   const name = String(body?.name || '').trim()
   const username = String(body?.username || '').trim()
   const password = String(body?.password || '')
+  const role = String(body?.role || 'encoder')
   const fieldErrors = {}
   if (name.length < 2) fieldErrors.name = 'Enter your full name.'
   if (name.length > 80) fieldErrors.name = 'Name is too long.'
   if (!usernamePattern.test(username)) fieldErrors.username = 'Use 3–40 letters, numbers, dots, dashes or underscores.'
   if (password.length < 8) fieldErrors.password = 'Use at least 8 characters.'
   if (password.length > 128) fieldErrors.password = 'Password is too long.'
+  if (!SELF_REGISTER_ROLES.includes(role)) fieldErrors.role = 'Choose the role you perform.'
   if (Object.keys(fieldErrors).length) {
     throw new HttpError(422, 'Please check the highlighted fields.', { code: 'validation', fieldErrors })
   }
-  return { name, username, password }
+  return { name, username, password, role }
 }
 
 router.get(
   '/setup',
   wrap(async (req, res) => {
     const count = userCount()
-    res.json({ needsSetup: count === 0, userCount: count })
+    const placeholders = SELF_REGISTER_ROLES.map(() => '?').join(', ')
+    const roles = db
+      .prepare(`SELECT slug, label FROM roles WHERE slug IN (${placeholders})`)
+      .all(...SELF_REGISTER_ROLES)
+      .sort((a, b) => SELF_REGISTER_ROLES.indexOf(a.slug) - SELF_REGISTER_ROLES.indexOf(b.slug))
+    res.json({ needsSetup: count === 0, userCount: count, roles })
   }),
 )
 
 router.post(
   '/register',
   wrap(async (req, res) => {
-    const { name, username, password } = validateRegistration(req.body)
+    const { name, username, password, role } = validateRegistration(req.body)
     const normalized = username.toLowerCase()
     const existing = db.prepare('SELECT id FROM users WHERE username_norm = ?').get(normalized)
     if (existing) {
@@ -58,7 +66,7 @@ router.post(
         `INSERT INTO users (name, username, username_norm, password_hash, role, status, created_at, updated_at, approved_at, approved_by)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(name, username, normalized, hash, first ? 'admin' : 'encoder', first ? 'active' : 'pending', now, now, first ? now : null, null)
+      .run(name, username, normalized, hash, first ? 'admin' : role, first ? 'active' : 'pending', now, now, first ? now : null, null)
     const id = Number(info.lastInsertRowid)
     const row = db
       .prepare(

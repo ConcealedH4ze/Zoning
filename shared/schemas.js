@@ -71,6 +71,9 @@ const optDecision = () =>
 const flag = () => z.preprocess((v) => v === true || v === 1 || v === '1' || v === 'true', z.boolean())
 const version = () => z.coerce.number().int().optional()
 
+/** Roles a person may choose for themselves when registering. */
+export const SELF_REGISTER_ROLES = ['encoder', 'monitoring', 'za']
+
 export const QR_GENERATION_MODES = ['on_complete', 'during_draft']
 
 /**
@@ -97,7 +100,9 @@ const lcFields = {
   lot_no: optText(120),
   building_coverage: money(),
   project_type: optText(200),
-  decision: decision(),
+  // Option A: ZA records the decision after submission, so completion never
+  // requires it. ZA-only writes are still guarded on the server.
+  decision: optDecision(),
   special_conditions: optText(4000),
   or_no: optText(80),
   or_date: optDate(),

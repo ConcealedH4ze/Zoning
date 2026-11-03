@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Zoning Encoding System for LGU Laoag",
+  "description": "OCPDC Zoning — zoning records for the City of Laoag",
   "engines": {
     "node": ">=24"
   },

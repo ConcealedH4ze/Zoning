@@ -59,7 +59,7 @@ function classificationName(body) {
 router.post(
   '/classifications',
   requireAuth,
-  requireRole('admin'),
+  requireRole('admin', 'za'),
   wrap(async (req, res) => {
     const name = classificationName(req.body)
     const duplicate = db.prepare('SELECT id FROM classifications WHERE name = ? COLLATE NOCASE').get(name)
@@ -76,7 +76,7 @@ router.post(
 router.patch(
   '/classifications/:id',
   requireAuth,
-  requireRole('admin'),
+  requireRole('admin', 'za'),
   wrap(async (req, res) => {
     const id = parseId(req.params.id)
     const existing = db.prepare('SELECT id, name, active FROM classifications WHERE id = ?').get(id)

@@ -35,10 +35,10 @@ export default function ConflictDialog({ conflict, fieldLabels = {}, onClose, on
         </Alert>
         {fields.length ? (
           <div>
-            <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-3)]">
+            <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-3)]">
               Fields changed by someone else
             </p>
-            <ul className="mt-1.5 space-y-1 text-[12.5px] text-[var(--ink-2)]">
+            <ul className="mt-1.5 space-y-1 text-[13.5px] text-[var(--ink-2)]">
               {fields.map((field) => (
                 <li key={field} className="flex items-center gap-2">
                   <span className="h-1.5 w-1.5 rounded-full bg-[var(--warn)]" />
@@ -46,7 +46,7 @@ export default function ConflictDialog({ conflict, fieldLabels = {}, onClose, on
                 </li>
               ))}
             </ul>
-            <p className="mt-2 text-[12px] leading-relaxed text-[var(--ink-3)]">
+            <p className="mt-2 text-[13px] leading-relaxed text-[var(--ink-3)]">
               <strong>Keep theirs</strong> reloads the saved record and discards your unsaved values. <strong>Keep mine</strong>{' '}
               loads their version and keeps your values in the form so you can save them deliberately.
             </p>

@@ -4,22 +4,25 @@ import { ArrowRight, Building2, FileText, Plus, ScrollText, Wallet } from 'lucid
 import { api } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
 import { formatDate, formatMoney, monthLabel } from '../lib/format.js'
-import { MODULES } from '../modules.js'
+import { MODULE_LIST } from '../modules.js'
 import { Alert, PageHeader, SectionCard, SkeletonBlock, StatusBadge } from '../components/ui.jsx'
+
+const MODULE_ICONS = { lc: FileText, op: Building2, zc: ScrollText }
+const ALL_MODULES = { lc: true, op: true, zc: true }
 
 function StatCard({ label, value, hint, icon: Icon, to, accent = false }) {
   const body = (
     <>
       <div className="flex items-start justify-between gap-3">
-        <span className="text-[11.5px] font-medium text-[var(--ink-2)]">{label}</span>
+        <span className="text-[12.5px] font-medium text-[var(--ink-2)]">{label}</span>
         <span className="grid h-7 w-7 place-items-center rounded-md bg-[var(--surface-2)] text-[var(--ink-3)]">
           <Icon size={15} strokeWidth={1.8} />
         </span>
       </div>
-      <p className="mt-3 text-[26px] font-semibold leading-none tracking-[-0.03em] tabular-nums text-[var(--ink)]">
+      <p className="mt-3 text-[27px] font-semibold leading-none tracking-[-0.03em] tabular-nums text-[var(--ink)]">
         {value}
       </p>
-      <p className="mt-2 flex items-center gap-1 text-[11px] text-[var(--ink-3)]">
+      <p className="mt-2 flex items-center gap-1 text-[12px] text-[var(--ink-3)]">
         {hint}
         {to ? <ArrowRight size={11} className="opacity-0 transition-opacity group-hover:opacity-100" /> : null}
       </p>
@@ -45,9 +48,13 @@ function SkeletonCard() {
 
 export default function Dashboard() {
   const { permissions } = useAuth()
+  const canViewZa = Boolean(permissions?.canViewZaFields)
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
+  // The office rarely needs all three registries on screen at once, so the
+  // dashboard can be narrowed to the modules a person actually works with.
+  const [shown, setShown] = useState(ALL_MODULES)
 
   useEffect(() => {
     let alive = true
@@ -68,9 +75,13 @@ export default function Dashboard() {
   const counts = data?.counts || { lc: 0, op: 0, zc: 0 }
   const decisions = data?.decisions || { granted: 0, denied: 0 }
   const drafts = data?.drafts || { lc: 0, op: 0, zc: 0 }
-  const draftTotal = drafts.lc + drafts.op + drafts.zc
   const decisionTotal = decisions.granted + decisions.denied
   const grantedPct = decisionTotal ? Math.round((decisions.granted / decisionTotal) * 100) : 0
+
+  const selected = MODULE_LIST.filter((module) => shown[module.key])
+  const noneSelected = selected.length === 0
+  const selectedDrafts = selected.reduce((total, module) => total + drafts[module.key], 0)
+  const recent = (data?.recent || []).filter((record) => shown[record.module])
 
   return (
     <>
@@ -115,6 +126,43 @@ export default function Dashboard() {
         </Alert>
       ) : null}
 
+      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2">
+        <span className="text-[12.5px] font-medium text-[var(--ink-2)]">Show modules</span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {MODULE_LIST.map((module) => {
+            const Icon = MODULE_ICONS[module.key]
+            const on = shown[module.key]
+            return (
+              <button
+                key={module.key}
+                type="button"
+                aria-pressed={on}
+                aria-label={`${on ? 'Hide' : 'Show'} ${module.plural}`}
+                title={`${on ? 'Hide' : 'Show'} ${module.plural}`}
+                onClick={() => setShown((current) => ({ ...current, [module.key]: !current[module.key] }))}
+                className={`inline-flex h-[34px] items-center gap-1.5 rounded-md border px-2.5 text-[13px] font-medium transition-colors ${
+                  on
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-dashed border-[var(--border-strong)] text-[var(--ink-3)] hover:text-[var(--ink-2)]'
+                }`}
+              >
+                <Icon size={14} strokeWidth={1.8} />
+                {module.short}
+              </button>
+            )
+          })}
+        </div>
+        {noneSelected ? (
+          <button
+            type="button"
+            className="ml-auto text-[12.5px] font-medium text-[var(--accent)] underline underline-offset-2"
+            onClick={() => setShown(ALL_MODULES)}
+          >
+            Show all
+          </button>
+        ) : null}
+      </div>
+
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {!data && !error ? (
           <>
@@ -125,149 +173,179 @@ export default function Dashboard() {
           </>
         ) : (
           <>
-            <StatCard
-              label={MODULES.lc.plural}
-              value={data ? counts.lc : '—'}
-              hint="View records"
-              icon={FileText}
-              to="/lc"
-            />
-            <StatCard
-              label={MODULES.op.plural}
-              value={data ? counts.op : '—'}
-              hint="View records"
-              icon={Building2}
-              to="/op"
-            />
-            <StatCard
-              label={MODULES.zc.plural}
-              value={data ? counts.zc : '—'}
-              hint="View records"
-              icon={ScrollText}
-              to="/zc"
-            />
-            <StatCard
-              label="Collection this month"
-              value={data ? formatMoney(data.monthCollection) : '—'}
-              hint={monthLabel(data?.month) || 'Locational clearances'}
-              icon={Wallet}
-              accent
-            />
+            {selected.map((module) => (
+              <StatCard
+                key={module.key}
+                label={module.plural}
+                value={data ? counts[module.key] : '—'}
+                hint="View records"
+                icon={MODULE_ICONS[module.key]}
+                to={module.path}
+              />
+            ))}
+            {shown.lc ? (
+              <StatCard
+                label="Collection this month"
+                value={data ? formatMoney(data.monthCollection) : '—'}
+                hint={monthLabel(data?.month) || 'Locational clearances'}
+                icon={Wallet}
+                accent
+              />
+            ) : null}
+            {noneSelected ? (
+              <div className="card col-span-full px-4 py-5 text-center">
+                <p className="text-[13.5px] font-medium">No modules selected</p>
+                <p className="mt-1 text-[12.5px] text-[var(--ink-3)]">
+                  Turn at least one module back on to see its records and totals.
+                </p>
+              </div>
+            ) : null}
           </>
         )}
       </div>
 
-      {data && draftTotal > 0 ? (
-        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3.5 py-2.5 text-[12px] text-[var(--warn)]">
-          <span className="font-semibold">{draftTotal} draft{draftTotal === 1 ? '' : 's'} in progress</span>
-          <span className="opacity-60">·</span>
-          <Link to="/lc?view=drafts" className="underline decoration-[var(--warn-border)] underline-offset-2">
-            {drafts.lc} LC
+      {canViewZa && data?.decisions?.awaitingDecision > 0 ? (
+        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-[13px] text-[var(--ink-2)]">
+          <span className="font-semibold text-[var(--ink)]">
+            {data.decisions.awaitingDecision} LC{data.decisions.awaitingDecision === 1 ? '' : 's'} awaiting decision
+          </span>
+          <Link
+            to="/lc?view=awaiting"
+            className="font-medium text-[var(--accent)] underline underline-offset-2 hover:no-underline"
+          >
+            Review them
           </Link>
-          <Link to="/op?view=drafts" className="underline decoration-[var(--warn-border)] underline-offset-2">
-            {drafts.op} OP
-          </Link>
-          <Link to="/zc?view=drafts" className="underline decoration-[var(--warn-border)] underline-offset-2">
-            {drafts.zc} ZC
-          </Link>
-          <span className="text-[11px] opacity-80">Drafts are excluded from the counts and collections above.</span>
+          <span className="text-[12px] text-[var(--ink-3)]">Submitted records that still need a ZA decision.</span>
         </div>
       ) : null}
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.35fr)]">
-        <SectionCard title="Granted vs Denied" description="All locational clearance decisions">
-          {!data ? (
-            <div className="space-y-3">
-              <SkeletonBlock className="h-8 w-24" />
-              <SkeletonBlock className="h-2.5 w-full" />
-              <SkeletonBlock className="h-3 w-40" />
-            </div>
-          ) : decisionTotal === 0 ? (
-            <p className="py-6 text-center text-[12.5px] text-[var(--ink-3)]">No decisions encoded yet.</p>
-          ) : (
-            <>
-              <div className="flex items-end justify-between gap-3">
-                <div>
-                  <p className="text-[30px] font-semibold leading-none tracking-[-0.03em] tabular-nums">
-                    {grantedPct}%
-                  </p>
-                  <p className="mt-1.5 text-[11.5px] text-[var(--ink-3)]">granted</p>
-                </div>
-                <p className="text-[12px] text-[var(--ink-3)]">
-                  {decisionTotal} decision{decisionTotal === 1 ? '' : 's'}
-                </p>
-              </div>
-              <div className="mt-4 flex h-2.5 overflow-hidden rounded-full bg-[var(--surface-2)]">
-                <div className="bg-[var(--ok)]" style={{ width: `${grantedPct}%` }} />
-                <div className="bg-[var(--danger)]" style={{ width: `${100 - grantedPct}%` }} />
-              </div>
-              <div className="mt-4 space-y-2">
-                <div className="flex items-center justify-between text-[12.5px]">
-                  <span className="flex items-center gap-2 text-[var(--ink-2)]">
-                    <span className="h-2 w-2 rounded-full bg-[var(--ok)]" /> Granted
-                  </span>
-                  <span className="tabular-nums text-[var(--ink)]">{decisions.granted}</span>
-                </div>
-                <div className="flex items-center justify-between text-[12.5px]">
-                  <span className="flex items-center gap-2 text-[var(--ink-2)]">
-                    <span className="h-2 w-2 rounded-full bg-[var(--danger)]" /> Denied
-                  </span>
-                  <span className="tabular-nums text-[var(--ink)]">{decisions.denied}</span>
-                </div>
-              </div>
-            </>
-          )}
-        </SectionCard>
-
-        <SectionCard
-          title="Recent records"
-          description="Latest documents encoded across the three modules"
-          actions={
-            <Link to="/lc" className="text-[12px] font-medium text-[var(--accent)] hover:underline">
-              Open registry
+      {data && selectedDrafts > 0 ? (
+        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3.5 py-2.5 text-[13px] text-[var(--warn)]">
+          <span className="font-semibold">{selectedDrafts} draft{selectedDrafts === 1 ? '' : 's'} in progress</span>
+          <span className="opacity-60">·</span>
+          {selected.map((module) => (
+            <Link
+              key={module.key}
+              to={`${module.path}?view=drafts`}
+              className="underline decoration-[var(--warn-border)] underline-offset-2"
+            >
+              {drafts[module.key]} {module.short}
             </Link>
-          }
-          bodyClassName="py-2"
-        >
-          {!data ? (
-            <div className="space-y-3 px-1 py-2">
-              {[0, 1, 2, 3].map((row) => (
-                <SkeletonBlock key={row} className="h-9 w-full" />
-              ))}
-            </div>
-          ) : data.recent.length === 0 ? (
-            <div className="px-1 py-10 text-center">
-              <p className="text-[13px] font-medium">No records encoded yet</p>
-              <p className="mt-1 text-[12px] text-[var(--ink-3)]">Start with a Locational Clearance.</p>
-              <Link to="/lc/new" className="btn btn-secondary btn-sm mt-4">
-                <Plus size={13} /> New record
-              </Link>
-            </div>
-          ) : (
-            <div className="divide-y divide-[var(--border)]">
-              {data.recent.map((record) => (
-                <Link
-                  key={`${record.module}-${record.id}`}
-                  to={`/${record.module}/${record.id}`}
-                  className="flex items-center gap-3 rounded-md px-1 py-2.5 hover:bg-[var(--surface-2)]"
-                >
-                  <span className="grid h-7 w-8 shrink-0 place-items-center rounded border border-[var(--border)] bg-[var(--surface-2)] text-[9.5px] font-semibold uppercase tracking-wide text-[var(--ink-3)]">
-                    {record.module}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[12.5px] font-medium text-[var(--ink)]">{record.doc_no}</p>
-                    <p className="truncate text-[11px] text-[var(--ink-3)]">{record.owner || '—'}</p>
+          ))}
+          <span className="text-[12px] opacity-80">Drafts are excluded from the counts and collections above.</span>
+        </div>
+      ) : null}
+
+      {noneSelected ? null : (
+        <div className={`mt-4 grid gap-4 ${shown.lc && canViewZa ? 'lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.35fr)]' : ''}`}>
+          {shown.lc && canViewZa ? (
+            <SectionCard title="Granted vs Denied" description="All locational clearance decisions">
+              {!data ? (
+                <div className="space-y-3">
+                  <SkeletonBlock className="h-8 w-24" />
+                  <SkeletonBlock className="h-2.5 w-full" />
+                  <SkeletonBlock className="h-3 w-40" />
+                </div>
+              ) : decisionTotal === 0 ? (
+                <p className="py-6 text-center text-[13.5px] text-[var(--ink-3)]">No decisions encoded yet.</p>
+              ) : (
+                <>
+                  <div className="flex items-end justify-between gap-3">
+                    <div>
+                      <p className="text-[31px] font-semibold leading-none tracking-[-0.03em] tabular-nums">
+                        {grantedPct}%
+                      </p>
+                      <p className="mt-1.5 text-[12.5px] text-[var(--ink-3)]">granted</p>
+                    </div>
+                    <p className="text-[13px] text-[var(--ink-3)]">
+                      {decisionTotal} decision{decisionTotal === 1 ? '' : 's'}
+                    </p>
                   </div>
-                  <StatusBadge status={record.status === 'Granted' || record.status === 'Denied' ? record.status : 'Issued'} />
-                  <span className="hidden w-[84px] shrink-0 text-right text-[11px] text-[var(--ink-3)] sm:block">
-                    {formatDate(record.date)}
-                  </span>
-                </Link>
-              ))}
-            </div>
-          )}
-        </SectionCard>
-      </div>
+                  <div className="mt-4 flex h-2.5 overflow-hidden rounded-full bg-[var(--surface-2)]">
+                    <div className="bg-[var(--ok)]" style={{ width: `${grantedPct}%` }} />
+                    <div className="bg-[var(--danger)]" style={{ width: `${100 - grantedPct}%` }} />
+                  </div>
+                  <div className="mt-4 space-y-2">
+                    <div className="flex items-center justify-between text-[13.5px]">
+                      <span className="flex items-center gap-2 text-[var(--ink-2)]">
+                        <span className="h-2 w-2 rounded-full bg-[var(--ok)]" /> Granted
+                      </span>
+                      <span className="tabular-nums text-[var(--ink)]">{decisions.granted}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-[13.5px]">
+                      <span className="flex items-center gap-2 text-[var(--ink-2)]">
+                        <span className="h-2 w-2 rounded-full bg-[var(--danger)]" /> Denied
+                      </span>
+                      <span className="tabular-nums text-[var(--ink)]">{decisions.denied}</span>
+                    </div>
+                  </div>
+                </>
+              )}
+            </SectionCard>
+          ) : null}
+
+          <SectionCard
+            title="Recent records"
+            description={
+              selected.length === MODULE_LIST.length
+                ? 'Latest documents encoded across the three modules'
+                : `Latest documents in ${selected.map((module) => module.plural).join(', ')}`
+            }
+            actions={
+              <Link to="/lc" className="text-[13px] font-medium text-[var(--accent)] hover:underline">
+                Open registry
+              </Link>
+            }
+            bodyClassName="py-2"
+          >
+            {!data ? (
+              <div className="space-y-3 px-1 py-2">
+                {[0, 1, 2, 3].map((row) => (
+                  <SkeletonBlock key={row} className="h-9 w-full" />
+                ))}
+              </div>
+            ) : recent.length === 0 ? (
+              <div className="px-1 py-10 text-center">
+                <p className="text-[14px] font-medium">
+                  {data.recent.length === 0 ? 'No records encoded yet' : 'Nothing in the selected modules'}
+                </p>
+                <p className="mt-1 text-[13px] text-[var(--ink-3)]">
+                  {data.recent.length === 0
+                    ? 'Start with a Locational Clearance.'
+                    : 'Turn on another module above to see its latest records.'}
+                </p>
+                {data.recent.length === 0 ? (
+                  <Link to="/lc/new" className="btn btn-secondary btn-sm mt-4">
+                    <Plus size={13} /> New record
+                  </Link>
+                ) : null}
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--border)]">
+                {recent.map((record) => (
+                  <Link
+                    key={`${record.module}-${record.id}`}
+                    to={`/${record.module}/${record.id}`}
+                    className="flex items-center gap-3 rounded-md px-1 py-2.5 hover:bg-[var(--surface-2)]"
+                  >
+                    <span className="grid h-7 w-8 shrink-0 place-items-center rounded border border-[var(--border)] bg-[var(--surface-2)] text-[12px] font-semibold uppercase tracking-wide text-[var(--ink-3)]">
+                      {record.module}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[13.5px] font-medium text-[var(--ink)]">{record.doc_no}</p>
+                      <p className="truncate text-[12px] text-[var(--ink-3)]">{record.owner || '—'}</p>
+                    </div>
+                    <StatusBadge status={record.status === 'Granted' || record.status === 'Denied' ? record.status : 'Issued'} />
+                    <span className="hidden w-[84px] shrink-0 text-right text-[12px] text-[var(--ink-3)] sm:block">
+                      {formatDate(record.date)}
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </SectionCard>
+        </div>
+      )}
     </>
   )
 }

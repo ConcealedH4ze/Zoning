@@ -77,7 +77,7 @@ export default function AuditLog() {
               <tbody>
                 {entries.map((entry) => (
                   <tr key={entry.id}>
-                    <td className="whitespace-nowrap text-[12px] text-[var(--ink-2)]">
+                    <td className="whitespace-nowrap text-[13px] text-[var(--ink-2)]">
                       {formatDateTime(entry.created_at)}
                     </td>
                     <td>
@@ -85,11 +85,11 @@ export default function AuditLog() {
                         {actionLabels[entry.action] || entry.action}
                       </Badge>
                     </td>
-                    <td className="text-[12px] text-[var(--ink-2)]">
+                    <td className="text-[13px] text-[var(--ink-2)]">
                       {entry.entity_type === 'system' ? 'System' : `User #${entry.entity_id}`}
                     </td>
-                    <td className="text-[12px] text-[var(--ink-2)]">{entry.user_name || '—'}</td>
-                    <td className="hidden max-w-[360px] text-[12px] text-[var(--ink-3)] md:table-cell">
+                    <td className="text-[13px] text-[var(--ink-2)]">{entry.user_name || '—'}</td>
+                    <td className="hidden max-w-[360px] text-[13px] text-[var(--ink-3)] md:table-cell">
                       <span className="block truncate">
                         {entry.old_value ? `${entry.old_value} → ` : ''}
                         {entry.new_value || '—'}

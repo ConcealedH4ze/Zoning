@@ -27,7 +27,7 @@ function DraftMeta({ row }) {
   if (row.status !== 'draft') return null
   const missing = row.missing_fields?.length || 0
   return (
-    <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--ink-3)]">
+    <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--ink-3)]">
       <span className="rounded-full bg-[var(--warn-soft)] px-1.5 py-0.5 font-medium text-[var(--warn)]">
         Missing {missing}
       </span>
@@ -60,11 +60,16 @@ function SortHeader({ label, sortKey, sort, dir, onSort, align = 'left', classNa
 export default function RecordList({ moduleKey }) {
   const config = MODULES[moduleKey]
   const { permissions } = useAuth()
+  const canViewZa = Boolean(permissions?.canViewZaFields)
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const requestedView = searchParams.get('view')
   const [filters, setFilters] = useState(emptyFilters)
-  const [view, setView] = useState(['drafts', 'complete', 'mine'].includes(requestedView) ? requestedView : 'all')
+  // A role without the Complete tab is shown Submitted instead of a blank tab.
+  const initialView = requestedView === 'complete' && !canViewZa ? 'submitted' : requestedView
+  const [view, setView] = useState(
+    ['drafts', 'complete', 'submitted', 'awaiting', 'mine'].includes(initialView) ? initialView : 'all',
+  )
   const [debouncedQ, setDebouncedQ] = useState('')
   const [sort, setSort] = useState('date')
   const [dir, setDir] = useState('desc')
@@ -113,10 +118,11 @@ export default function RecordList({ moduleKey }) {
     if (filters.from) params.set('from', filters.from)
     if (filters.to) params.set('to', filters.to)
     if (filters.classification_id) params.set('classification_id', filters.classification_id)
-    if (filters.decision) params.set('decision', filters.decision)
+    if (canViewZa && filters.decision) params.set('decision', filters.decision)
     if (filters.barangay_id) params.set('barangay_id', filters.barangay_id)
     if (view === 'drafts') params.set('status', 'draft')
-    if (view === 'complete') params.set('status', 'complete')
+    if (view === 'complete' || view === 'submitted') params.set('status', 'complete')
+    if (view === 'awaiting') params.set('awaitingDecision', '1')
     if (view === 'mine') {
       params.set('mine', '1')
       params.set('status', 'draft')
@@ -174,8 +180,8 @@ export default function RecordList({ moduleKey }) {
     from: filters.from,
     to: filters.to,
     classification_id: filters.classification_id,
-    decision: filters.decision,
     barangay_id: filters.barangay_id,
+    ...(canViewZa ? { decision: filters.decision } : {}),
     sort,
     dir,
   }
@@ -233,12 +239,16 @@ export default function RecordList({ moduleKey }) {
         className: 'hidden xl:table-cell',
         render: (row) => <span className="tabular-nums text-[var(--ink-2)]">{formatNumber(row.land_area)}</span>,
       },
-      {
-        key: 'decision',
-        label: 'Decision',
-        sort: 'decision',
-        render: (row) => <StatusBadge status={row.decision} />,
-      },
+      ...(canViewZa
+        ? [
+            {
+              key: 'decision',
+              label: 'Decision',
+              sort: 'decision',
+              render: (row) => <StatusBadge status={row.decision} />,
+            },
+          ]
+        : []),
       {
         key: 'amount',
         label: 'Amount',
@@ -357,10 +367,16 @@ export default function RecordList({ moduleKey }) {
   }
 
   const summary = data?.summary || { count: 0, draftCount: 0, completeCount: 0, totalCollection: 0 }
+  // "Submitted" and "Complete" are the same stored status, labelled by role.
   const views = [
     ['all', 'All', summary.count],
     ['drafts', 'Drafts', summary.draftCount],
-    ['complete', 'Complete', summary.completeCount],
+    canViewZa
+      ? ['complete', 'Complete', summary.completeCount]
+      : ['submitted', 'Submitted', summary.completeCount],
+    ...(canViewZa && config.decisionField
+      ? [['awaiting', 'Awaiting decision', summary.awaitingDecision ?? 0]]
+      : []),
     ['mine', 'My drafts', null],
   ]
 
@@ -396,7 +412,7 @@ export default function RecordList({ moduleKey }) {
               setSearchParams(key === 'all' ? {} : { view: key }, { replace: true })
             }}
             className={cx(
-              'flex h-8 items-center gap-1.5 rounded-full border px-3 text-[11.5px] font-medium transition-colors',
+              'flex h-8 items-center gap-1.5 rounded-full border px-3 text-[12.5px] font-medium transition-colors',
               view === key
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
                 : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-2)] hover:bg-[var(--surface-2)]',
@@ -411,7 +427,7 @@ export default function RecordList({ moduleKey }) {
       <div className="card mb-4 p-3">
         <div className="flex flex-wrap items-end gap-2">
           <div className="min-w-[220px] flex-1">
-            <label className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="search">
+            <label className="mb-1 block text-[11.5px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="search">
               Search
             </label>
             <div className="relative">
@@ -437,7 +453,7 @@ export default function RecordList({ moduleKey }) {
           </div>
 
           <div>
-            <label className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="from">
+            <label className="mb-1 block text-[11.5px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="from">
               From
             </label>
             <input
@@ -449,7 +465,7 @@ export default function RecordList({ moduleKey }) {
             />
           </div>
           <div>
-            <label className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="to">
+            <label className="mb-1 block text-[11.5px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="to">
               To
             </label>
             <input
@@ -464,7 +480,7 @@ export default function RecordList({ moduleKey }) {
           {moduleKey !== 'op' ? (
             <>
               <div>
-                <label className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="barangay">
+                <label className="mb-1 block text-[11.5px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="barangay">
                   Barangay
                 </label>
                 <select
@@ -483,7 +499,7 @@ export default function RecordList({ moduleKey }) {
               </div>
 
               <div>
-                <label className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="classification">
+                <label className="mb-1 block text-[11.5px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="classification">
                   Classification
                 </label>
                 <select
@@ -503,9 +519,9 @@ export default function RecordList({ moduleKey }) {
             </>
           ) : null}
 
-          {moduleKey === 'lc' ? (
+          {moduleKey === 'lc' && canViewZa ? (
             <div>
-              <label className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="decision">
+              <label className="mb-1 block text-[11.5px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="decision">
                 Decision
               </label>
               <select
@@ -584,10 +600,10 @@ export default function RecordList({ moduleKey }) {
                           <div className="mb-4 grid h-11 w-11 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface-2)] text-[var(--ink-3)]">
                             <EmptyIcon size={20} strokeWidth={1.6} />
                           </div>
-                          <h3 className="text-[14px] font-semibold">
+                          <h3 className="text-[15px] font-semibold">
                             {activeFilters ? 'No records match these filters' : config.emptyTitle}
                           </h3>
-                          <p className="mt-1 max-w-[46ch] text-[12.5px] text-[var(--ink-3)]">
+                          <p className="mt-1 max-w-[46ch] text-[13.5px] text-[var(--ink-3)]">
                             {activeFilters
                               ? 'Adjust the search or date range, or reset the filters.'
                               : config.emptyDescription}

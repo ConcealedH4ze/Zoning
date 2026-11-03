@@ -49,6 +49,12 @@ function RecordOnly({ children }) {
   return children || <Outlet />
 }
 
+function QrOnly({ children }) {
+  const { user } = useAuth()
+  if (!user?.permissions?.canGenerateQr) return <Navigate to="/" replace />
+  return children
+}
+
 function AdminOnly({ children }) {
   const { user } = useAuth()
   if (!user?.permissions?.canManageUsers) return <Navigate to="/" replace />
@@ -58,6 +64,12 @@ function AdminOnly({ children }) {
 function AuditOnly({ children }) {
   const { user } = useAuth()
   if (!user?.permissions?.canViewAdminAudit) return <Navigate to="/" replace />
+  return children
+}
+
+function SettingsOnly({ children }) {
+  const { user } = useAuth()
+  if (!user?.permissions?.canAccessSettings) return <Navigate to="/" replace />
   return children
 }
 
@@ -75,7 +87,7 @@ export default function App() {
 
       <Route element={<RequireAuth />}>
         <Route path="/change-password" element={<ChangePassword />} />
-        <Route path="/print/:module/:id" element={<RecordOnly><PrintLabel /></RecordOnly>} />
+        <Route path="/print/:module/:id" element={<QrOnly><PrintLabel /></QrOnly>} />
 
         <Route element={<Shell />}>
           <Route index element={<Home />} />
@@ -99,7 +111,7 @@ export default function App() {
             <Route path="zc/:id/edit" element={<ZCForm />} />
           </Route>
 
-          <Route path="settings" element={<AdminOnly><Settings /></AdminOnly>} />
+          <Route path="settings" element={<SettingsOnly><Settings /></SettingsOnly>} />
           <Route path="users" element={<AdminOnly><Users /></AdminOnly>} />
         </Route>
       </Route>

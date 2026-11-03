@@ -116,7 +116,7 @@ export default function Login() {
         </Button>
       </form>
 
-      <div className="mt-5 border-t border-[var(--border)] pt-4 text-[12.5px] text-[var(--ink-2)]">
+      <div className="mt-5 border-t border-[var(--border)] pt-4 text-[13.5px] text-[var(--ink-2)]">
         New staff member?{' '}
         <Link to="/register" className="font-medium text-[var(--accent)] hover:underline">
           Create an account

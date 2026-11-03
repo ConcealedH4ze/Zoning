@@ -32,6 +32,53 @@ const auditExportColumns = [
   { key: 'updated_at', label: 'Last Updated', type: 'datetime', importable: false },
 ]
 
+/* ------------------------------------------------------------ ZA-only fields */
+
+/**
+ * Fields that exist only for the Zoning Administrator. For every other role
+ * they are removed from responses, searches, sorts, filters and exports; the
+ * values stay in the database so nothing is lost when ZA edits the record.
+ */
+export const ZA_ONLY_FIELDS = {
+  lc: ['decision', 'remarks', 'qr_generation_mode'],
+  op: ['za_comment', 'qr_generation_mode'],
+  zc: ['remarks', 'qr_generation_mode'],
+}
+
+const ZA_FIELD_LABELS = {
+  decision: 'Decision',
+  remarks: 'Remarks',
+  za_comment: 'ZA Comment',
+  qr_generation_mode: 'QR code generation',
+}
+
+export const zaOnlyFieldsFor = (key) => ZA_ONLY_FIELDS[key] || []
+const isZa = (user) => user?.role === 'za'
+const zaText = (value) => (value === null || value === undefined ? '' : String(value))
+const zaDefault = (field) => (field === 'qr_generation_mode' ? 'on_complete' : null)
+
+/** Remove ZA-only fields from one serialized record. */
+export function redactRecord(key, record, user) {
+  if (!record || isZa(user)) return record
+  const hidden = zaOnlyFieldsFor(key)
+  const next = { ...record }
+  for (const field of hidden) delete next[field]
+  if (Array.isArray(next.missing_fields)) {
+    next.missing_fields = next.missing_fields.filter((field) => !hidden.includes(field))
+  }
+  return next
+}
+
+function redactResult(key, result, user) {
+  if (!result || isZa(user)) return result
+  const hidden = zaOnlyFieldsFor(key)
+  return {
+    ...result,
+    record: redactRecord(key, result.record, user),
+    missing_fields: (result.missing_fields || []).filter((field) => !hidden.includes(field)),
+  }
+}
+
 export const MODULES = {
   lc: {
     key: 'lc',
@@ -88,6 +135,8 @@ export const MODULES = {
     defaultSort: 'date',
     schema: lcSchema,
     draftSchema: lcDraftSchema,
+    // Option A: the decision is recorded by ZA after submission, so it is not
+    // a completion requirement for any role.
     requiredFields: {
       doc_date: 'Date',
       doc_no: 'Locational Decision No.',
@@ -95,7 +144,6 @@ export const MODULES = {
       barangay_id: 'Location of Property',
       classification_id: 'Zoning Classification',
       land_area: 'Total Land Area',
-      decision: 'Decision',
     },
     warn(record) {
       if (
@@ -480,8 +528,18 @@ function buildWhere(mod, params, user) {
   for (const [param, column] of Object.entries(mod.filterColumns)) {
     const value = params[param]
     if (value === undefined || value === null || value === '') continue
+    // ZA-only filters do not exist for other roles.
+    if (!isZa(user) && zaOnlyFieldsFor(mod.key).includes(param)) continue
     clauses.push(`${column} = ?`)
     args.push(param.endsWith('_id') ? Number(value) : String(value))
+  }
+  const awaiting = params.awaitingDecision
+  if (awaiting === '1' || awaiting === 1 || awaiting === true) {
+    if (!mod.decisionColumn) throw new HttpError(422, 'This module has no decision field.')
+    if (!isZa(user)) {
+      throw new HttpError(403, 'Only the Zoning Administrator can use this filter.', { code: 'forbidden' })
+    }
+    clauses.push(`r.status = 'complete' AND (r.decision IS NULL OR TRIM(r.decision) = '')`)
   }
   if (params.status === 'draft' || params.status === 'complete') {
     clauses.push('r.status = ?')
@@ -511,12 +569,18 @@ export function listRecords(key, params = {}, user = null) {
   delete summaryParams.mine
   const { where: summaryWhere, args: summaryArgs } = buildWhere(mod, summaryParams, user)
   const requestedPage = Number(params.page) || 1
+  const sortKey = Object.hasOwn(mod.sortColumns, params.sort) ? params.sort : mod.defaultSort
+  // Sorting by a ZA-only value would let another role infer it.
+  if (!isZa(user) && zaOnlyFieldsFor(key).includes(sortKey)) {
+    throw new HttpError(403, 'Only the Zoning Administrator can sort by this field.', { code: 'forbidden' })
+  }
   const pageSize = [10, 25, 50, 100].includes(Number(params.pageSize)) ? Number(params.pageSize) : 25
   const completeOnly = `r.status = 'complete'`
   const decisionTotals = mod.decisionColumn
     ? `COALESCE(SUM(CASE WHEN ${completeOnly} AND r.decision = 'Granted' THEN 1 ELSE 0 END), 0) AS granted,
-       COALESCE(SUM(CASE WHEN ${completeOnly} AND r.decision = 'Denied' THEN 1 ELSE 0 END), 0) AS denied`
-    : '0 AS granted, 0 AS denied'
+       COALESCE(SUM(CASE WHEN ${completeOnly} AND r.decision = 'Denied' THEN 1 ELSE 0 END), 0) AS denied,
+       COALESCE(SUM(CASE WHEN ${completeOnly} AND (r.decision IS NULL OR TRIM(r.decision) = '') THEN 1 ELSE 0 END), 0) AS awaiting_decision`
+    : '0 AS granted, 0 AS denied, 0 AS awaiting_decision'
   const filtered = db
     .prepare(`SELECT COUNT(*) AS count ${mod.fromSql} WHERE ${where}`)
     .get(...args)
@@ -533,14 +597,13 @@ export function listRecords(key, params = {}, user = null) {
   const total = Number(filtered.count)
   const pages = Math.max(1, Math.ceil(total / pageSize))
   const page = Math.min(Math.max(1, requestedPage), pages)
-  const sortKey = Object.hasOwn(mod.sortColumns, params.sort) ? params.sort : mod.defaultSort
   const direction = String(params.dir).toLowerCase() === 'asc' ? 'ASC' : 'DESC'
   const rows = db
     .prepare(
       `${mod.selectSql} ${mod.fromSql} WHERE ${where} ORDER BY ${mod.sortColumns[sortKey]} ${direction}, r.id ${direction} LIMIT ? OFFSET ?`,
     )
     .all(...args, pageSize, (page - 1) * pageSize)
-    .map((row) => serialize(mod, row))
+    .map((row) => redactRecord(key, serialize(mod, row), user))
   const last = db
     .prepare(`SELECT doc_no FROM ${mod.table} WHERE deleted_at IS NULL AND doc_no IS NOT NULL AND TRIM(doc_no) <> '' ORDER BY id DESC LIMIT 1`)
     .get()
@@ -555,23 +618,29 @@ export function listRecords(key, params = {}, user = null) {
       completeCount: Number(totals.complete_count || 0),
       draftCount: Number(totals.draft_count || 0),
       totalCollection: Number(totals.total_collection || 0),
-      granted: Number(totals.granted || 0),
-      denied: Number(totals.denied || 0),
+      // Decision figures and the awaiting-decision tab belong to ZA only.
+      ...(isZa(user)
+        ? {
+            granted: Number(totals.granted || 0),
+            denied: Number(totals.denied || 0),
+            awaitingDecision: Number(totals.awaiting_decision || 0),
+          }
+        : {}),
     },
     lastDocNo: last?.doc_no ?? null,
   }
 }
 
-export function allRecords(key, params = {}) {
+export function allRecords(key, params = {}, user = null) {
   const mod = MODULES[key]
   const includeDrafts = params.includeDrafts === true || params.includeDrafts === 1 || params.includeDrafts === '1'
   const query = { ...params }
   if (!includeDrafts && !query.status) query.status = 'complete'
-  const { where, args } = buildWhere(mod, query)
+  const { where, args } = buildWhere(mod, query, user)
   const records = db
     .prepare(`${mod.selectSql} ${mod.fromSql} WHERE ${where} ORDER BY ${mod.sortColumns.date} DESC, r.id DESC LIMIT 20000`)
     .all(...args)
-    .map((row) => serialize(mod, row))
+    .map((row) => redactRecord(key, serialize(mod, row), user))
   if (mod.areas && records.length) {
     const placeholders = records.map(() => '?').join(', ')
     const areaRows = db
@@ -611,16 +680,33 @@ function duplicateError(row) {
   })
 }
 
-function assertZaFields(mod, user, data, existing) {
-  if (!mod.zaField || user.role === 'za') return
-  const next = data[mod.zaField] ?? null
-  const previous = existing ? existing[mod.zaField] ?? null : null
-  if ((next ?? '') !== (previous ?? '')) {
-    throw new HttpError(403, `${mod.zaFieldLabel} can only be edited by the Zoning Administrator.`, {
+function assertZaFields(mod, user, input, existing) {
+  if (isZa(user)) return
+  for (const field of zaOnlyFieldsFor(mod.key)) {
+    if (!input || !Object.hasOwn(input, field)) continue
+    const next = input[field]
+    // A blank value on a new record is the same as not sending the field.
+    if (!existing && zaText(next) === '') continue
+    const previous = existing ? existing[field] : zaDefault(field)
+    if (zaText(next) === zaText(previous)) continue
+    throw new HttpError(403, `${ZA_FIELD_LABELS[field]} can only be edited by the Zoning Administrator.`, {
       code: 'za_field_forbidden',
-      field: mod.zaField,
+      field,
     })
   }
+}
+
+/**
+ * Keep stored ZA-only values when a non-ZA request omits the keys. This is the
+ * most important guard in the module: a full PUT must never wipe them.
+ */
+function withStoredZaFields(mod, user, input, existing) {
+  const next = { ...input }
+  if (isZa(user) || !existing) return next
+  for (const field of zaOnlyFieldsFor(mod.key)) {
+    if (next[field] === undefined) next[field] = existing[field]
+  }
+  return next
 }
 
 function saveAreas(zcId, areas) {
@@ -685,11 +771,11 @@ function writeRecord(mod, id, data, { user, version, status, completedAt, comple
 export function createRecord(key, input, user, options = {}) {
   const mod = MODULES[key]
   const status = options.status || (input.status === 'complete' ? 'complete' : 'draft')
+  assertZaFields(mod, user, input, null)
   const prepared = mod.prepare ? mod.prepare(input, { user }) : input
   const parsed = schemaFor(mod, status).safeParse(prepared)
   if (!parsed.success) throw validationError(parsed.error, status === 'draft' ? missingFieldsFor(key, prepared) : [])
   const data = parsed.data
-  assertZaFields(mod, user, data, null)
   const normalized = normalizeDocNo(data.doc_no)
   const duplicate = findDuplicate(mod, normalized)
   if (duplicate) throw duplicateError(duplicate)
@@ -730,7 +816,7 @@ export function createRecord(key, input, user, options = {}) {
   })
 
   const record = getRecord(key, id)
-  return { record, warnings: mod.warn(record), missing_fields: record.missing_fields || [] }
+  return redactResult(key, { record, warnings: mod.warn(record), missing_fields: record.missing_fields || [] }, user)
 }
 
 export function updateRecord(key, id, input, user) {
@@ -738,16 +824,13 @@ export function updateRecord(key, id, input, user) {
   const existing = getRecord(key, id)
   if (!existing) throw new HttpError(404, `${mod.label} not found.`)
   requireVersion(input)
-
-  // A client that does not manage the QR preference (an older form or an API
-  // caller) must not silently reset the persisted choice.
-  const inputWithPreference = {
-    ...input,
-    qr_generation_mode: input.qr_generation_mode ?? existing.qr_generation_mode,
-  }
+  // A non-ZA full PUT never receives the ZA-only keys. Absent keys keep the
+  // stored values instead of clearing them.
+  assertZaFields(mod, user, input, existing)
+  const inputWithZa = withStoredZaFields(mod, user, input, existing)
   const prepared = mod.prepare
-    ? mod.prepare({ ...inputWithPreference, lc_id: input.lc_id ?? existing.lc_id }, { user, existing })
-    : inputWithPreference
+    ? mod.prepare({ ...inputWithZa, lc_id: input.lc_id ?? existing.lc_id }, { user, existing })
+    : inputWithZa
   const parsed = schemaFor(mod, existing.status).safeParse(prepared)
   if (!parsed.success) throw validationError(parsed.error, existing.status === 'draft' ? missingFieldsFor(key, prepared) : [])
   const data = parsed.data
@@ -760,7 +843,6 @@ export function updateRecord(key, id, input, user) {
     const current = db.prepare(`SELECT version FROM ${mod.table} WHERE id = ? AND deleted_at IS NULL`).get(id)
     if (!current) throw new HttpError(404, `${mod.label} not found.`)
     assertVersion(input, current, existing)
-    assertZaFields(mod, user, data, existing)
 
     const changes = changedFields(mod, existing, data)
     writeRecord(mod, id, data, {
@@ -785,7 +867,7 @@ export function updateRecord(key, id, input, user) {
   })
 
   const record = getRecord(key, id)
-  return { record, warnings: mod.warn(record), missing_fields: record.missing_fields || [] }
+  return redactResult(key, { record, warnings: mod.warn(record), missing_fields: record.missing_fields || [] }, user)
 }
 
 export function completeRecord(key, id, input, user) {
@@ -797,20 +879,16 @@ export function completeRecord(key, id, input, user) {
     throw new HttpError(409, 'This record is already complete.', { code: 'already_complete' })
   }
 
-  const inputWithPreference = {
-    ...input,
-    qr_generation_mode: input.qr_generation_mode ?? existing.qr_generation_mode,
-  }
+  const inputWithZa = withStoredZaFields(mod, user, input, existing)
   const prepared = mod.prepare
-    ? mod.prepare({ ...inputWithPreference, lc_id: input.lc_id ?? existing.lc_id }, { user, existing })
-    : inputWithPreference
+    ? mod.prepare({ ...inputWithZa, lc_id: input.lc_id ?? existing.lc_id }, { user, existing })
+    : inputWithZa
   const parsed = mod.schema.safeParse(prepared)
   if (!parsed.success) {
     const missing = missingFieldsFor(key, { ...existing, ...prepared })
     throw validationError(parsed.error, missing)
   }
   const data = parsed.data
-  assertZaFields(mod, user, data, existing)
   const normalized = normalizeDocNo(data.doc_no)
   const duplicate = findDuplicate(mod, normalized, id)
   if (duplicate) throw duplicateError(duplicate)
@@ -842,7 +920,7 @@ export function completeRecord(key, id, input, user) {
   })
 
   const record = getRecord(key, id)
-  return { record, warnings: mod.warn(record), missing_fields: [] }
+  return redactResult(key, { record, warnings: mod.warn(record), missing_fields: [] }, user)
 }
 
 export function reopenRecord(key, id, input, user) {
@@ -879,7 +957,7 @@ export function reopenRecord(key, id, input, user) {
     })
   })
   const record = getRecord(key, id)
-  return { record, warnings: mod.warn(record), missing_fields: record.missing_fields || [] }
+  return redactResult(key, { record, warnings: mod.warn(record), missing_fields: record.missing_fields || [] }, user)
 }
 
 export function mergeRecord(key, id, input, user) {
@@ -888,6 +966,12 @@ export function mergeRecord(key, id, input, user) {
   if (!existing) throw new HttpError(404, `${mod.label} not found.`)
   requireVersion(input)
   const changes = input.changes && typeof input.changes === 'object' ? input.changes : {}
+  // Check before the conflict loop so another role can never see a current
+  // ZA-only value through a conflict payload.
+  assertZaFields(mod, user, input, existing)
+  for (const field of zaOnlyFieldsFor(key)) {
+    if (Object.hasOwn(changes, field)) assertZaFields(mod, user, { [field]: changes[field]?.to }, existing)
+  }
   const allowed = new Set([...mod.columns, ...(mod.areas ? ['areas'] : [])])
   const candidate = { ...existing }
   const applied = {}
@@ -924,7 +1008,6 @@ export function mergeRecord(key, id, input, user) {
   const parsed = schemaFor(mod, existing.status).safeParse(prepared)
   if (!parsed.success) throw validationError(parsed.error, existing.status === 'draft' ? missingFieldsFor(key, prepared) : [])
   const data = parsed.data
-  assertZaFields(mod, user, data, existing)
   const duplicate = findDuplicate(mod, normalizeDocNo(data.doc_no), id)
   if (duplicate) throw duplicateError(duplicate)
 
@@ -964,12 +1047,16 @@ export function mergeRecord(key, id, input, user) {
   })
 
   const record = getRecord(key, id)
-  return {
-    record,
-    warnings: mod.warn(record),
-    missing_fields: record.missing_fields || [],
-    merged_fields: Object.keys(applied),
-  }
+  return redactResult(
+    key,
+    {
+      record,
+      warnings: mod.warn(record),
+      missing_fields: record.missing_fields || [],
+      merged_fields: Object.keys(applied),
+    },
+    user,
+  )
 }
 
 export function deleteRecord(key, id, user) {
@@ -1002,8 +1089,8 @@ export function zaHistory(key, id) {
     .all(key, id, mod.zaField)
 }
 
-export function activityFor(key, id) {
-  return db
+export function activityFor(key, id, user = null) {
+  const rows = db
     .prepare(
       `SELECT a.id, a.action, a.field, a.old_value, a.new_value, a.created_at, u.name AS user_name
          FROM audit_log a
@@ -1013,6 +1100,9 @@ export function activityFor(key, id) {
         LIMIT 100`,
     )
     .all(key, id)
+  if (isZa(user)) return rows
+  const hidden = zaOnlyFieldsFor(key)
+  return rows.filter((row) => !(row.field && hidden.includes(row.field)))
 }
 
 export function heartbeatRecord(key, id, user) {

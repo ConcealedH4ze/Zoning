@@ -14,28 +14,28 @@ const timeLabel = (date) =>
 export function AutosaveStatus({ state, disabled = false }) {
   if (disabled) {
     return (
-      <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--ink-3)]">
+      <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--ink-3)]">
         <CloudOff size={12} /> Autosave paused
       </span>
     )
   }
   if (state?.status === 'saving') {
     return (
-      <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--ink-3)]">
+      <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--ink-3)]">
         <Loader2 size={12} className="animate-spin" /> Saving…
       </span>
     )
   }
   if (state?.status === 'pending') {
     return (
-      <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--ink-3)]">
+      <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--ink-3)]">
         <Save size={12} /> Unsaved changes
       </span>
     )
   }
   if (state?.status === 'saved') {
     return (
-      <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--ok)]">
+      <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--ok)]">
         <Cloud size={12} /> Saved{state.at ? ` · ${timeLabel(state.at)}` : ''}
         {state.message ? ` · ${state.message}` : ''}
       </span>
@@ -43,7 +43,7 @@ export function AutosaveStatus({ state, disabled = false }) {
   }
   if (state?.status === 'error') {
     return (
-      <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--danger)]">
+      <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--danger)]">
         <CloudOff size={12} /> Not saved{state.message ? ` · ${state.message}` : ''}
       </span>
     )
@@ -51,10 +51,11 @@ export function AutosaveStatus({ state, disabled = false }) {
   return null
 }
 
-export function DraftBanner({ record, config, editors = [], notice, onReload, disabled }) {
+export function DraftBanner({ record, config, editors = [], notice, onReload, disabled, canViewZa = true }) {
   if (!record && !notice) return null
   const missing = (record?.missing_fields || []).map((field) => config.missingFieldLabels?.[field] || field)
-  const totalFields = Object.keys(config?.missingFieldLabels || {}).length
+  // requiredLabels excludes ZA-only fields, which are not completion duties.
+  const totalFields = Object.keys(config?.requiredLabels || config?.missingFieldLabels || {}).length
   const filledFields = Math.max(0, totalFields - missing.length)
   const completionPct = totalFields ? Math.round((filledFields / totalFields) * 100) : 0
   const startedBy = record?.created_by_name
@@ -63,9 +64,9 @@ export function DraftBanner({ record, config, editors = [], notice, onReload, di
   return (
     <div className="space-y-2">
       {record?.status === 'draft' ? (
-        <div className="rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3.5 py-3 text-[12px] text-[var(--warn)]">
+        <div className="rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3.5 py-3 text-[13px] text-[var(--warn)]">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="rounded-full bg-[var(--surface)] px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-[0.08em]">
+            <span className="rounded-full bg-[var(--surface)] px-2 py-0.5 text-[11.5px] font-semibold uppercase tracking-[0.08em]">
               Draft
             </span>
             {startedBy ? <span>started by {startedBy}</span> : null}
@@ -77,7 +78,12 @@ export function DraftBanner({ record, config, editors = [], notice, onReload, di
               Still missing: <strong>{missing.join(', ')}</strong>
             </p>
           ) : (
-            <p className="mt-1.5 leading-relaxed">All required fields are filled. Mark it complete when it is ready.</p>
+            <p className="mt-1.5 leading-relaxed">
+              All required fields are filled.{' '}
+              {canViewZa
+                ? 'Mark it complete when it is ready.'
+                : 'Submit it to ZA when it is ready.'}
+            </p>
           )}
           {totalFields ? (
             <div
@@ -88,7 +94,7 @@ export function DraftBanner({ record, config, editors = [], notice, onReload, di
               aria-valuemax={totalFields}
               aria-valuenow={filledFields}
             >
-              <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-[0.08em]">
+              <div className="flex items-center justify-between text-[11.5px] font-semibold uppercase tracking-[0.08em]">
                 <span>Form completion</span>
                 <span className="tabular-nums">
                   {filledFields}/{totalFields}
@@ -104,14 +110,17 @@ export function DraftBanner({ record, config, editors = [], notice, onReload, di
           ) : null}
         </div>
       ) : record?.status === 'complete' ? (
-        <p className="text-[11.5px] text-[var(--ink-3)]">
-          Complete{record.completed_by_name ? ` · marked by ${record.completed_by_name}` : ''}
+        <p className="text-[12.5px] text-[var(--ink-3)]">
+          {canViewZa ? 'Complete' : 'Submitted'}
+          {record.completed_by_name
+            ? ` · ${canViewZa ? 'marked' : 'submitted'} by ${record.completed_by_name}`
+            : ''}
           {record.completed_at ? ` on ${formatDateTime(record.completed_at)}` : ''}
         </p>
       ) : null}
 
       {editors.length ? (
-        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-[11.5px] text-[var(--ink-2)]">
+        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-[12.5px] text-[var(--ink-2)]">
           <Users size={13} />
           {editors.map((editor) => editor.name).join(', ')} {editors.length === 1 ? 'is' : 'are'} also editing this
           record.

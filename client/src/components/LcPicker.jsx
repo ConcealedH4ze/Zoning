@@ -74,8 +74,8 @@ export default function LcPicker({ value, lcNo, onSelect, onClear, error }) {
           <Link2 size={15} />
         </div>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[13px] font-medium text-[var(--ink)]">{lcNo}</p>
-          <p className="text-[11px] text-[var(--ink-3)]">Linked Locational Clearance</p>
+          <p className="truncate text-[14px] font-medium text-[var(--ink)]">{lcNo}</p>
+          <p className="text-[12px] text-[var(--ink-3)]">Linked Locational Clearance</p>
         </div>
         <button type="button" className="icon-btn" onClick={onClear} aria-label="Clear linked Locational Clearance">
           <X size={14} />
@@ -118,7 +118,7 @@ export default function LcPicker({ value, lcNo, onSelect, onClear, error }) {
           className="absolute z-30 mt-1 max-h-[280px] w-full overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--surface)] py-1 shadow-[var(--shadow-md)]"
         >
           {items.length === 0 && !loading ? (
-            <p className="px-3 py-3 text-[12px] text-[var(--ink-3)]">
+            <p className="px-3 py-3 text-[13px] text-[var(--ink-3)]">
               No matching Locational Clearance. Use manual entry below for legacy records.
             </p>
           ) : (
@@ -136,10 +136,10 @@ export default function LcPicker({ value, lcNo, onSelect, onClear, error }) {
                 )}
               >
                 <span className="flex items-center gap-2">
-                  <span className="text-[12.5px] font-medium text-[var(--ink)]">{row.doc_no}</span>
+                  <span className="text-[13.5px] font-medium text-[var(--ink)]">{row.doc_no}</span>
                   <StatusBadge status={row.decision} />
                 </span>
-                <span className="truncate text-[11.5px] text-[var(--ink-3)]">
+                <span className="truncate text-[12.5px] text-[var(--ink-3)]">
                   {row.owner_name} · {formatDate(row.doc_date)}
                 </span>
               </button>

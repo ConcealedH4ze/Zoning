@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import {
   Building2,
+  ChevronLeft,
+  ChevronRight,
   FileText,
   KeyRound,
   LayoutDashboard,
@@ -18,18 +20,28 @@ import {
 import { useAuth } from '../lib/auth.jsx'
 import { useTheme } from '../lib/theme.jsx'
 import { cx, initials } from '../lib/format.js'
+import { ChangePasswordDialog } from './ChangePassword.jsx'
+
+const SIDEBAR_KEY = 'laoag-sidebar'
+
+function initialCollapsed() {
+  try {
+    return localStorage.getItem(SIDEBAR_KEY) === 'collapsed'
+  } catch {
+    return false
+  }
+}
 
 export function BrandMark({ size = 32 }) {
   return (
-    <span
-      className="grid shrink-0 place-items-center rounded-[8px] bg-[var(--accent)] text-[var(--on-accent)]"
-      style={{ width: size, height: size }}
+    <img
+      src="/logo.jpg"
+      alt=""
+      width={size}
+      height={size}
+      className="shrink-0 rounded-[8px] bg-white object-contain"
       aria-hidden="true"
-    >
-      <svg width={size * 0.6} height={size * 0.6} viewBox="0 0 24 24" fill="none">
-        <path d="M3.5 20.5V9.6L12 4.5l8.5 5.1v10.9h-5.2v-6.6H8.7v6.6H3.5z" fill="currentColor" />
-      </svg>
-    </span>
+    />
   )
 }
 
@@ -38,8 +50,8 @@ export function Brand() {
     <div className="flex items-center gap-2.5">
       <BrandMark />
       <div className="leading-tight">
-        <p className="text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--ink)]">LGU Laoag</p>
-        <p className="text-[10.5px] font-medium text-[var(--ink-3)]">Zoning Encoding System</p>
+        <p className="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--ink)]">OCPDC Zoning</p>
+        <p className="text-[11.5px] font-medium text-[var(--ink-3)]">City of Laoag</p>
       </div>
     </div>
   )
@@ -54,19 +66,55 @@ const recordWorkspace = [
 
 const adminWorkspace = [{ to: '/admin', label: 'Admin home', icon: LayoutDashboard, end: true }]
 
-function SidebarContent({ onNavigate }) {
+function SidebarContent({ onNavigate, onChangePassword, collapsed = false, onToggleCollapse }) {
   const { user, logout } = useAuth()
   const { dark, toggle } = useTheme()
   const workspace = user?.permissions?.canViewRecords ? recordWorkspace : adminWorkspace
+  const itemProps = (label) => (collapsed ? { title: label, 'aria-label': label } : {})
+  const hasAdminLinks = Boolean(
+    user?.permissions?.canManageUsers || user?.permissions?.canViewAdminAudit || user?.permissions?.canAccessSettings,
+  )
+
   return (
     <>
-      <div className="px-4 pb-5 pt-5">
-        <Brand />
-      </div>
-      <nav className="flex-1 overflow-y-auto px-2" aria-label="Main">
-        <p className="px-2 pb-1.5 pt-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-3)]">
-          Workspace
-        </p>
+      {collapsed ? (
+        <div className="flex flex-col items-center gap-1 px-2 pb-3 pt-4">
+          <BrandMark size={30} />
+          {onToggleCollapse ? (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onToggleCollapse}
+              aria-label="Expand sidebar"
+              title="Expand sidebar"
+            >
+              <ChevronRight size={16} />
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        <div className="flex items-center justify-between gap-2 pb-5 pl-4 pr-2 pt-5">
+          <Brand />
+          {onToggleCollapse ? (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onToggleCollapse}
+              aria-label="Collapse sidebar"
+              title="Collapse sidebar"
+            >
+              <ChevronLeft size={16} />
+            </button>
+          ) : null}
+        </div>
+      )}
+
+      <nav className={cx('flex-1 overflow-y-auto px-2', collapsed && 'pt-1')} aria-label="Main">
+        {collapsed ? null : (
+          <p className="px-2 pb-1.5 pt-2 text-[11.5px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-3)]">
+            Workspace
+          </p>
+        )}
         <div className="space-y-0.5">
           {workspace.map((item) => (
             <NavLink
@@ -74,80 +122,124 @@ function SidebarContent({ onNavigate }) {
               to={item.to}
               end={item.end}
               onClick={onNavigate}
-              className={({ isActive }) => cx('nav-item', isActive && 'active')}
+              className={({ isActive }) => cx('nav-item', collapsed && 'justify-center', isActive && 'active')}
+              {...itemProps(item.label)}
             >
-              <item.icon size={16} strokeWidth={1.8} />
-              <span className="truncate">{item.label}</span>
+              <item.icon size={17} strokeWidth={1.8} />
+              {collapsed ? null : <span className="truncate">{item.label}</span>}
             </NavLink>
           ))}
         </div>
 
-        <p className="px-2 pb-1.5 pt-5 text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-3)]">
-          Administration
-        </p>
-        <div className="space-y-0.5">
-          {user?.permissions?.canManageUsers ? (
-            <NavLink
-              to="/users"
-              onClick={onNavigate}
-              className={({ isActive }) => cx('nav-item', isActive && 'active')}
-            >
-              <Users size={16} strokeWidth={1.8} />
-              <span>Users</span>
-            </NavLink>
-          ) : null}
-          {user?.permissions?.canViewAdminAudit ? (
-            <NavLink
-              to="/audit"
-              onClick={onNavigate}
-              className={({ isActive }) => cx('nav-item', isActive && 'active')}
-            >
-              <ShieldCheck size={16} strokeWidth={1.8} />
-              <span>Audit log</span>
-            </NavLink>
-          ) : null}
-          {user?.permissions?.canManageClassifications ? (
-            <NavLink to="/settings" onClick={onNavigate} className={({ isActive }) => cx('nav-item', isActive && 'active')}>
-              <SettingsIcon size={16} strokeWidth={1.8} />
-              <span>Settings</span>
-            </NavLink>
-          ) : null}
-          <NavLink
-            to="/change-password"
-            onClick={onNavigate}
-            className={({ isActive }) => cx('nav-item', isActive && 'active')}
-          >
-            <KeyRound size={16} strokeWidth={1.8} />
-            <span>Change password</span>
-          </NavLink>
-        </div>
+        {hasAdminLinks ? (
+          <div className="mt-3 space-y-0.5 border-t border-[var(--border)] pt-3">
+            {user?.permissions?.canManageUsers ? (
+              <NavLink
+                to="/users"
+                onClick={onNavigate}
+                className={({ isActive }) => cx('nav-item', collapsed && 'justify-center', isActive && 'active')}
+                {...itemProps('Users')}
+              >
+                <Users size={17} strokeWidth={1.8} />
+                {collapsed ? null : <span>Users</span>}
+              </NavLink>
+            ) : null}
+            {user?.permissions?.canViewAdminAudit ? (
+              <NavLink
+                to="/audit"
+                onClick={onNavigate}
+                className={({ isActive }) => cx('nav-item', collapsed && 'justify-center', isActive && 'active')}
+                {...itemProps('Audit log')}
+              >
+                <ShieldCheck size={17} strokeWidth={1.8} />
+                {collapsed ? null : <span>Audit log</span>}
+              </NavLink>
+            ) : null}
+            {user?.permissions?.canAccessSettings ? (
+              <NavLink
+                to="/settings"
+                onClick={onNavigate}
+                className={({ isActive }) => cx('nav-item', collapsed && 'justify-center', isActive && 'active')}
+                {...itemProps('Settings')}
+              >
+                <SettingsIcon size={17} strokeWidth={1.8} />
+                {collapsed ? null : <span>Settings</span>}
+              </NavLink>
+            ) : null}
+          </div>
+        ) : null}
       </nav>
 
       <div className="border-t border-[var(--border)] p-2">
-        <div className="flex items-center justify-between px-1 pb-1">
-          <span className="text-[10.5px] text-[var(--ink-3)]">Appearance</span>
-          <button
-            type="button"
-            onClick={toggle}
-            className="icon-btn"
-            aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
-            title={dark ? 'Light mode' : 'Dark mode'}
-          >
-            {dark ? <Sun size={15} /> : <Moon size={15} />}
-          </button>
-        </div>
-        <div className="flex items-center gap-2 rounded-lg px-1.5 py-2">
-          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface-2)] text-[11px] font-semibold text-[var(--ink-2)]">
-            {initials(user?.name || '')}
-          </span>
-          <div className="min-w-0 flex-1 leading-tight">
-            <p className="truncate text-[12.5px] font-medium text-[var(--ink)]">{user?.name}</p>
-            <p className="truncate text-[10.5px] text-[var(--ink-3)]">{user?.roleLabel}</p>
+        {collapsed ? (
+          <div className="flex flex-col items-center gap-1">
+            <button
+              type="button"
+              onClick={toggle}
+              className="icon-btn"
+              aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={dark ? 'Light mode' : 'Dark mode'}
+            >
+              {dark ? <Sun size={15} /> : <Moon size={15} />}
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onChangePassword}
+              aria-label="Change password"
+              title="Change password"
+            >
+              <KeyRound size={15} />
+            </button>
+            <span
+              className="grid h-8 w-8 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface-2)] text-[12px] font-semibold text-[var(--ink-2)]"
+              title={`${user?.name || ''} — ${user?.roleLabel || ''}`}
+            >
+              {initials(user?.name || '')}
+            </span>
+            <button type="button" className="icon-btn" onClick={logout} aria-label="Sign out" title="Sign out">
+              <LogOut size={15} />
+            </button>
           </div>
-          <button type="button" className="icon-btn shrink-0" onClick={logout} aria-label="Sign out" title="Sign out">
-            <LogOut size={15} />
-          </button>
-        </div>
+        ) : (
+          <>
+            <div className="flex items-center justify-between gap-1 pb-1 pl-1 pr-0.5">
+              <span className="text-[11.5px] text-[var(--ink-3)]">Appearance</span>
+              <div className="flex items-center">
+                <button
+                  type="button"
+                  onClick={toggle}
+                  className="icon-btn"
+                  aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
+                  title={dark ? 'Light mode' : 'Dark mode'}
+                >
+                  {dark ? <Sun size={15} /> : <Moon size={15} />}
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={onChangePassword}
+                  aria-label="Change password"
+                  title="Change password"
+                >
+                  <KeyRound size={15} />
+                </button>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 rounded-lg px-1.5 py-2">
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface-2)] text-[12px] font-semibold text-[var(--ink-2)]">
+                {initials(user?.name || '')}
+              </span>
+              <div className="min-w-0 flex-1 leading-tight">
+                <p className="truncate text-[13.5px] font-medium text-[var(--ink)]">{user?.name}</p>
+                <p className="truncate text-[11.5px] text-[var(--ink-3)]">{user?.roleLabel}</p>
+              </div>
+              <button type="button" className="icon-btn shrink-0" onClick={logout} aria-label="Sign out" title="Sign out">
+                <LogOut size={15} />
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </>
   )
@@ -155,11 +247,18 @@ function SidebarContent({ onNavigate }) {
 
 export default function Shell() {
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [passwordOpen, setPasswordOpen] = useState(false)
+  const [collapsed, setCollapsed] = useState(initialCollapsed)
   const location = useLocation()
 
   useEffect(() => {
     setDrawerOpen(false)
   }, [location.pathname])
+
+  useEffect(() => {
+    // Published on the document root so portalled fixed bars track the sidebar.
+    document.documentElement.style.setProperty('--sidebar-w', collapsed ? '72px' : '232px')
+  }, [collapsed])
 
   useEffect(() => {
     if (!drawerOpen) return undefined
@@ -174,10 +273,31 @@ export default function Shell() {
     }
   }, [drawerOpen])
 
+  const toggleSidebar = () => {
+    setCollapsed((current) => {
+      const next = !current
+      try {
+        localStorage.setItem(SIDEBAR_KEY, next ? 'collapsed' : 'expanded')
+      } catch {
+        /* storage can be unavailable in locked-down browsers */
+      }
+      return next
+    })
+  }
+
   return (
     <div className="min-h-screen bg-[var(--bg)]">
-      <aside className="fixed inset-y-0 left-0 z-30 hidden w-[232px] flex-col border-r border-[var(--border)] bg-[var(--bg-elevated)] md:flex">
-        <SidebarContent />
+      <aside
+        className={cx(
+          'fixed inset-y-0 left-0 z-30 hidden flex-col border-r border-[var(--border)] bg-[var(--bg-elevated)] md:flex',
+          collapsed ? 'w-[72px]' : 'w-[232px]',
+        )}
+      >
+        <SidebarContent
+          collapsed={collapsed}
+          onToggleCollapse={toggleSidebar}
+          onChangePassword={() => setPasswordOpen(true)}
+        />
       </aside>
 
       <header className="sticky top-0 z-20 flex h-14 items-center gap-3 border-b border-[var(--border)] bg-[var(--bg-elevated)] px-4 md:hidden">
@@ -199,16 +319,24 @@ export default function Shell() {
             >
               <X size={17} />
             </button>
-            <SidebarContent onNavigate={() => setDrawerOpen(false)} />
+            <SidebarContent
+              onNavigate={() => setDrawerOpen(false)}
+              onChangePassword={() => {
+                setDrawerOpen(false)
+                setPasswordOpen(true)
+              }}
+            />
           </div>
         </div>
       ) : null}
 
-      <div className="md:pl-[232px]">
+      <div className={collapsed ? 'md:pl-[72px]' : 'md:pl-[232px]'}>
         <main className="mx-auto w-full max-w-[1200px] px-4 pb-20 pt-6 md:px-8 md:pt-8">
           <Outlet />
         </main>
       </div>
+
+      <ChangePasswordDialog open={passwordOpen} onClose={() => setPasswordOpen(false)} />
     </div>
   )
 }

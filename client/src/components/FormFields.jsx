@@ -6,7 +6,7 @@ import { cx } from '../lib/format.js'
 export function MoneyInput({ id, value, onChange, invalid, placeholder = '0.00', ...props }) {
   return (
     <div className="relative">
-      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13px] text-[var(--ink-3)]">
+      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[14px] text-[var(--ink-3)]">
         ₱
       </span>
       <input
@@ -65,7 +65,7 @@ export function DecisionToggle({ value, onChange }) {
           <label
             key={option.value}
             className={cx(
-              'flex h-11 cursor-pointer items-center justify-center gap-2 rounded-lg border text-[13px] font-medium transition-colors focus-within:ring-2 focus-within:ring-[var(--accent-ring)]',
+              'flex h-11 cursor-pointer items-center justify-center gap-2 rounded-lg border text-[14px] font-medium transition-colors focus-within:ring-2 focus-within:ring-[var(--accent-ring)]',
               checked
                 ? option.className
                 : 'border-[var(--border-strong)] bg-[var(--surface)] text-[var(--ink-2)] hover:bg-[var(--surface-2)]',

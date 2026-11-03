@@ -10,7 +10,6 @@ import {
   Badge,
   Button,
   EmptyState,
-  Field,
   Input,
   PageHeader,
   SectionCard,
@@ -24,14 +23,15 @@ const ROLE_OPTIONS = [
   { value: 'encoder', label: 'Encoder' },
   { value: 'monitoring', label: 'Monitoring' },
   { value: 'za', label: 'Zoning Administrator' },
+  { value: 'it_admin', label: 'IT Administrator' },
   { value: 'admin', label: 'Administrator' },
 ]
 
-const roleTone = { admin: 'neutral', za: 'granted', encoder: 'neutral' }
+const roleTone = { admin: 'neutral', it_admin: 'warn', za: 'granted', encoder: 'neutral' }
 
 function UserDialog({ target, onClose, onSaved }) {
   const toast = useToast()
-  const { user } = useAuth()
+  const { user, permissions } = useAuth()
   const [role, setRole] = useState('encoder')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState('')
@@ -39,6 +39,7 @@ function UserDialog({ target, onClose, onSaved }) {
   const [passwordNotice, setPasswordNotice] = useState('')
   const isSelf = target?.id === user?.id
   const isPending = target?.status === 'pending'
+  const canAssignRoles = Boolean(permissions?.canAssignRoles)
 
   useEffect(() => {
     if (!target) return
@@ -75,8 +76,8 @@ function UserDialog({ target, onClose, onSaved }) {
       title={isPending ? 'Approve account' : 'Manage account'}
       description={
         isPending
-          ? 'Choose the role this staff member starts with. They can sign in as soon as you approve.'
-          : 'Role changes take effect immediately. New accounts never choose their own role.'
+          ? 'The employee chose this role at registration. Approving lets them sign in immediately.'
+          : 'Account access, roles and passwords. Role changes take effect immediately.'
       }
       footer={
         <Button variant="secondary" onClick={onClose} disabled={Boolean(busy)}>
@@ -89,15 +90,15 @@ function UserDialog({ target, onClose, onSaved }) {
         {passwordNotice ? <Alert tone="success">{passwordNotice}</Alert> : null}
 
         <div className="flex items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3">
-          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[12px] font-semibold text-[var(--ink-2)]">
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[13px] font-semibold text-[var(--ink-2)]">
             {initials(target.name)}
           </span>
           <div className="min-w-0 flex-1">
-            <p className="truncate text-[13px] font-medium">
+            <p className="truncate text-[14px] font-medium">
               {target.name}
-              {isSelf ? <span className="ml-2 text-[10.5px] text-[var(--ink-3)]">You</span> : null}
+              {isSelf ? <span className="ml-2 text-[11.5px] text-[var(--ink-3)]">You</span> : null}
             </p>
-            <p className="truncate text-[11.5px] text-[var(--ink-3)]">
+            <p className="truncate text-[12.5px] text-[var(--ink-3)]">
               @{target.username} · registered {formatDate(target.createdAt)}
             </p>
           </div>
@@ -106,25 +107,21 @@ function UserDialog({ target, onClose, onSaved }) {
 
         {isPending ? (
           <>
-            <Field label="Role" htmlFor="approve-role">
-              <Select id="approve-role" value={role} onChange={(event) => setRole(event.target.value)}>
-                {ROLE_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </Select>
-            </Field>
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3">
+              <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-3)]">Requested role</p>
+              <p className="mt-1 text-[14px] font-medium">{target.roleLabel}</p>
+              <p className="mt-1 text-[12.5px] text-[var(--ink-3)]">
+                Chosen by the employee at registration. Approving keeps this role; an Administrator or IT Administrator can
+                change it
+                later.
+              </p>
+            </div>
             <Button
               variant="primary"
               className="w-full"
               loading={busy === 'approve'}
               onClick={async () => {
-                const ok = await run(
-                  'approve',
-                  () => api.post(`/users/${target.id}/approve`, { role }),
-                  `${target.name} approved.`,
-                )
+                const ok = await run('approve', () => api.post(`/users/${target.id}/approve`, {}), `${target.name} approved.`)
                 if (ok) onClose()
               }}
             >
@@ -140,50 +137,62 @@ function UserDialog({ target, onClose, onSaved }) {
             ) : (
               <>
                 <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-3)]">Role</p>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                    <div className="min-w-[190px] flex-1">
-                      <Select
-                        value={role}
-                        onChange={(event) => setRole(event.target.value)}
-                        aria-label="Role for this user"
-                      >
-                        {ROLE_OPTIONS.map((option) => (
-                          <option key={option.value} value={option.value}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </Select>
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={role === target.role}
-                      loading={busy === 'role'}
-                      onClick={async () => {
-                        const ok = await run(
-                          'role',
-                          () => api.patch(`/users/${target.id}`, { role }),
-                          `${target.name} is now ${ROLE_OPTIONS.find((option) => option.value === role)?.label}.`,
-                        )
-                        if (ok) onClose()
-                      }}
-                    >
-                      <ShieldCheck size={13} /> Save role
-                    </Button>
-                  </div>
-                  <p className="hint">
-                    Monitoring can view records, complete drafts and export. Zoning Administrator also unlocks Remarks,
-                    ZA Comment, import and the ZA history. Administrator has no access to zoning records.
-                  </p>
+                  <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-3)]">Role</p>
+                  {canAssignRoles ? (
+                    <>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                        <div className="min-w-[190px] flex-1">
+                          <Select
+                            value={role}
+                            onChange={(event) => setRole(event.target.value)}
+                            aria-label="Role for this user"
+                          >
+                            {ROLE_OPTIONS.map((option) => (
+                              <option key={option.value} value={option.value}>
+                                {option.label}
+                              </option>
+                            ))}
+                          </Select>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={role === target.role}
+                          loading={busy === 'role'}
+                          onClick={async () => {
+                            const ok = await run(
+                              'role',
+                              () => api.patch(`/users/${target.id}`, { role }),
+                              `${target.name} is now ${ROLE_OPTIONS.find((option) => option.value === role)?.label}.`,
+                            )
+                            if (ok) onClose()
+                          }}
+                        >
+                          <ShieldCheck size={13} /> Save role
+                        </Button>
+                      </div>
+                      <p className="hint">
+                        Employees choose their own role at registration. Monitoring can view records, complete drafts and
+                        export. Zoning Administrator also unlocks Remarks, ZA Comment, import and the ZA history. Neither
+                        administrator role has access to zoning records.
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <p className="mt-1.5">
+                        <Badge tone={roleTone[target.role] || 'neutral'}>{target.roleLabel}</Badge>
+                      </p>
+                      <p className="hint">This role was chosen at registration. An Administrator or IT Administrator can change it.</p>
+                    </>
+                  )}
                 </div>
 
                 <div className="border-t border-[var(--border)] pt-4">
-                  <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-3)]">
+                  <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-3)]">
                     Account access
                   </p>
                   <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
-                    <p className="max-w-[34ch] text-[11.5px] text-[var(--ink-3)]">
+                    <p className="max-w-[34ch] text-[12.5px] text-[var(--ink-3)]">
                       {target.status === 'disabled'
                         ? 'This account cannot sign in. Enabling lets the user sign in again.'
                         : 'Disabling signs the user out everywhere and blocks new sign-ins.'}
@@ -212,7 +221,7 @@ function UserDialog({ target, onClose, onSaved }) {
 
             {!isSelf ? (
               <div className="border-t border-[var(--border)] pt-4">
-                <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-3)]">Reset password</p>
+                <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-3)]">Reset password</p>
                 <div className="mt-1.5 flex flex-wrap items-end gap-2">
                   <div className="min-w-[190px] flex-1">
                     <Input
@@ -293,7 +302,7 @@ export default function Users() {
       <PageHeader
         eyebrow="Administration"
         title="Users"
-        description="Approve registrations and assign roles. New accounts stay pending until approved here."
+        description="Approve registrations. Employees choose their own role; new accounts stay pending until approved here."
       />
 
       {pending.length ? (
@@ -302,7 +311,7 @@ export default function Users() {
           className="mb-4"
           title={`${pending.length} account${pending.length === 1 ? '' : 's'} waiting for approval`}
         >
-          Review each registration and assign the correct role. Encoders cannot edit ZA-only fields.
+          Check the role each employee requested, then approve the account. Encoders cannot edit ZA-only fields.
         </Alert>
       ) : null}
 
@@ -318,7 +327,7 @@ export default function Users() {
             type="button"
             onClick={() => setTab(key)}
             className={cx(
-              'flex h-8 items-center gap-1.5 rounded-full border px-3 text-[11.5px] font-medium transition-colors',
+              'flex h-8 items-center gap-1.5 rounded-full border px-3 text-[12.5px] font-medium transition-colors',
               tab === key
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
                 : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-2)] hover:bg-[var(--surface-2)]',
@@ -355,13 +364,13 @@ export default function Users() {
                   <tr key={item.id}>
                     <td>
                       <div className="flex items-center gap-2.5">
-                        <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface-2)] text-[10px] font-semibold text-[var(--ink-2)]">
+                        <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface-2)] text-[11.5px] font-semibold text-[var(--ink-2)]">
                           {initials(item.name)}
                         </span>
                         <span className="font-medium">{item.name}</span>
                       </div>
                     </td>
-                    <td className="text-[12px] text-[var(--ink-2)]">@{item.username}</td>
+                    <td className="text-[13px] text-[var(--ink-2)]">@{item.username}</td>
                     <td>
                       <Badge tone={roleTone[item.role] || 'neutral'}>{item.roleLabel}</Badge>
                     </td>
@@ -370,7 +379,7 @@ export default function Users() {
                         status={item.status === 'pending' ? 'Pending' : item.status === 'disabled' ? 'Disabled' : 'Active'}
                       />
                     </td>
-                    <td className="hidden text-[12px] text-[var(--ink-3)] md:table-cell">{formatDate(item.createdAt)}</td>
+                    <td className="hidden text-[13px] text-[var(--ink-3)] md:table-cell">{formatDate(item.createdAt)}</td>
                     <td className="text-right">
                       <Button
                         size="sm"

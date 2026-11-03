@@ -18,6 +18,7 @@ import {
   heartbeatRecord,
   listRecords,
   mergeRecord,
+  redactRecord,
   reopenRecord,
   updateRecord,
   zaHistory,
@@ -49,7 +50,7 @@ async function qrFor(mod, record, req) {
       `${mod.label} — DRAFT`,
       'This record is still being prepared.',
       'DRAFT — NOT A VALID DOCUMENT',
-      'LGU Laoag',
+      'OCPDC Zoning',
     ].join('\n')
     return { content, dataUrl: await QRCode.toDataURL(content, qrImageOptions), draft: true }
   }
@@ -63,7 +64,7 @@ async function qrFor(mod, record, req) {
     `Owner: ${owner || '—'}`,
     `Date: ${date || '—'}`,
     status,
-    'LGU Laoag',
+    'OCPDC Zoning',
   ].join('\n')
   return { content, dataUrl: await QRCode.toDataURL(content, qrImageOptions), draft: false }
 }
@@ -101,9 +102,9 @@ export function recordRoutes(key) {
           doc_no: row.doc_no,
           doc_date: row.doc_date,
           owner_name: row.owner_name,
-          decision: row.decision,
           project_type: row.project_type,
           special_conditions: row.special_conditions,
+          ...(req.user.role === 'za' ? { decision: row.decision } : {}),
         })),
       })
     }),
@@ -114,7 +115,7 @@ export function recordRoutes(key) {
     requireRole('monitoring', 'za'),
     wrap(async (req, res) => {
       const format = String(req.query.format || 'xlsx').toLowerCase() === 'csv' ? 'csv' : 'xlsx'
-      const { body, filename, contentType } = await buildExport(key, req.query, format)
+      const { body, filename, contentType } = await buildExport(key, req.query, format, req.user)
       res.setHeader('Content-Type', contentType)
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`)
       res.send(body)
@@ -196,7 +197,7 @@ export function recordRoutes(key) {
       const id = parseId(req.params.id)
       const record = getRecord(key, id)
       if (!record) throw new HttpError(404, 'Record not found.')
-      res.json({ activity: activityFor(key, id) })
+      res.json({ activity: activityFor(key, id, req.user) })
     }),
   )
 
@@ -210,6 +211,7 @@ export function recordRoutes(key) {
 
   router.get(
     '/:id/qr',
+    requireRole('za'),
     wrap(async (req, res) => {
       const id = parseId(req.params.id)
       const record = getRecord(key, id)
@@ -234,11 +236,15 @@ export function recordRoutes(key) {
       const id = parseId(req.params.id)
       const record = getRecord(key, id)
       if (!record) throw new HttpError(404, 'Record not found.')
+      const canSeeZa = req.user.role === 'za'
       res.json({
-        record,
+        record: redactRecord(key, record, req.user),
         warnings: mod.warn(record),
-        activity: activityFor(key, id),
-        qr: record.status === 'complete' || earlyQrAllowed(record) ? await qrFor(mod, record, req) : null,
+        activity: activityFor(key, id, req.user),
+        qr:
+          canSeeZa && (record.status === 'complete' || earlyQrAllowed(record))
+            ? await qrFor(mod, record, req)
+            : null,
       })
     }),
   )

@@ -7,15 +7,34 @@ import { useToast } from '../lib/toast.jsx'
 import { MODULES } from '../modules.js'
 import { todayISO } from '../lib/format.js'
 import { mergeRemoteFields, useRecordAutosave, useRecordLive } from '../lib/live.js'
-import { Field, Input, Select, Textarea, Button, Alert, SkeletonBlock, ZaReadOnly } from '../components/ui.jsx'
+import { Field, Input, Select, Textarea, Button, Alert, SkeletonBlock } from '../components/ui.jsx'
 import { DecisionToggle, DocField, MoneyInput, NumberInput } from '../components/FormFields.jsx'
 import { BarangayPicker } from '../components/BarangayPicker.jsx'
 import FormLayout, { FormSection } from '../components/FormLayout.jsx'
 import ConflictDialog from '../components/ConflictDialog.jsx'
 import QrPreference from '../components/QrPreference.jsx'
+import { ZaFieldLock, ZaFieldLockProvider, useZaFieldLock } from '../components/ZaFieldLock.jsx'
 import { AutosaveStatus, DraftBanner } from '../components/DraftStatus.jsx'
 
 const config = MODULES.lc
+
+// Non-ZA fields that a ZA must confirm before changing a saved value.
+const LOCK_FIELDS = [
+  'doc_date',
+  'doc_no',
+  'owner_name',
+  'barangay_id',
+  'classification_id',
+  'land_area',
+  'building_coverage',
+  'lot_no',
+  'project_type',
+  'special_conditions',
+  'or_no',
+  'or_date',
+  'amount_paid',
+  'inspection_remarks',
+]
 
 const emptyForm = () => ({
   doc_date: todayISO(),
@@ -81,7 +100,7 @@ export default function LCForm() {
   const navigate = useNavigate()
   const toast = useToast()
   const { permissions } = useAuth()
-  const canEditZa = Boolean(permissions?.canEditZaFields)
+  const canViewZa = Boolean(permissions?.canViewZaFields)
 
   const [recordId, setRecordId] = useState(id || null)
   const [form, setForm] = useState(emptyForm)
@@ -100,8 +119,18 @@ export default function LCForm() {
   const barangayRef = useRef(null)
   const formRef = useRef(form)
   const sourceRef = useRef(source)
+  // Locking only applies to a record that was already saved when the form
+  // opened, never to a draft created by typing in this session.
+  const openedExisting = useRef(Boolean(id))
   formRef.current = form
   sourceRef.current = source
+
+  const zaLock = useZaFieldLock({
+    enabled: canViewZa && openedExisting.current,
+    source,
+    recordId,
+    fields: LOCK_FIELDS,
+  })
 
   useEffect(() => {
     let alive = true
@@ -178,9 +207,18 @@ export default function LCForm() {
     if (key === 'doc_no') setDuplicate(null)
   }
 
+  // Non-ZA callers never send the ZA-only keys at all. That keeps the stored
+  // decision, remarks and QR preference untouched on a full PUT.
+  const stripZa = (data) => {
+    if (canViewZa) return data
+    const next = { ...data }
+    for (const key of config.zaFields) delete next[key]
+    return next
+  }
+
   const payload = (() => {
     const { version: _version, ...fields } = form
-    return fields
+    return stripZa(fields)
   })()
 
   const applyRemote = (remote) => {
@@ -277,7 +315,7 @@ export default function LCForm() {
     if (String(resolved.id) !== String(form.barangay_id)) {
       setForm((current) => ({ ...current, barangay_id: resolved.id }))
     }
-    const submission = { ...payload, barangay_id: resolved.id }
+    const submission = stripZa({ ...payload, barangay_id: resolved.id })
     const completing = mode === 'complete' || mode === 'save-complete'
     const parsed = (completing ? lcSchema : lcDraftSchema).safeParse(submission)
     if (!parsed.success) {
@@ -292,15 +330,17 @@ export default function LCForm() {
     try {
       let result
       if (!recordId) {
-        result = await api.post('/lc', { ...parsed.data, status: mode === 'complete' ? 'complete' : 'draft' })
+        result = await api.post('/lc', { ...stripZa(parsed.data), status: mode === 'complete' ? 'complete' : 'draft' })
       } else if (mode === 'complete') {
-        result = await api.post(`/lc/${recordId}/complete`, { ...parsed.data, version: source?.version })
+        result = await api.post(`/lc/${recordId}/complete`, { ...stripZa(parsed.data), version: source?.version })
       } else {
-        result = await api.put(`/lc/${recordId}`, { ...parsed.data, version: source?.version })
+        result = await api.put(`/lc/${recordId}`, { ...stripZa(parsed.data), version: source?.version })
       }
       toast(
         mode === 'complete'
-          ? 'Locational Clearance marked complete.'
+          ? canViewZa
+            ? 'Locational Clearance marked complete.'
+            : 'Submitted to ZA.'
           : mode === 'save-complete'
             ? 'Locational Clearance saved.'
             : 'Draft saved.',
@@ -345,7 +385,7 @@ export default function LCForm() {
   }
 
   return (
-    <>
+    <ZaFieldLockProvider value={zaLock}>
       <FormLayout
         backTo={recordId ? `/lc/${recordId}` : '/lc'}
         backLabel={recordId ? source?.doc_no || 'Untitled draft' : 'Locational Clearances'}
@@ -367,9 +407,10 @@ export default function LCForm() {
               notice={liveNotice}
               onReload={reload}
               disabled={Boolean(saving)}
+              canViewZa={canViewZa}
             />
             {!source ? (
-              <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+              <p className="mt-2 text-[12.5px] leading-relaxed text-[var(--ink-3)]">
                 Enter a document number or owner name to start the draft. You can leave the rest for later.
               </p>
             ) : null}
@@ -385,6 +426,11 @@ export default function LCForm() {
               <AutosaveStatus state={autosave} disabled={!autosaveEnabled || barangayDirty} />
             </div>
             <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
+              {!canViewZa && !isComplete ? (
+                <p className="w-full text-right text-[12px] leading-relaxed text-[var(--ink-3)]">
+                  Sends this to ZA for decision. You can still edit it afterwards.
+                </p>
+              ) : null}
               <Button
                 variant="secondary"
                 onClick={() => navigate(recordId ? `/lc/${recordId}` : '/lc')}
@@ -402,7 +448,7 @@ export default function LCForm() {
                     Save draft
                   </Button>
                   <Button variant="primary" onClick={() => submit('complete')} loading={saving === 'complete'}>
-                    Mark complete
+                    {canViewZa ? 'Mark complete' : 'Submit'}
                   </Button>
                 </>
               )}
@@ -412,95 +458,111 @@ export default function LCForm() {
       >
         <FormSection title="Applicant & date" description="The application date and the owner named on the decision.">
           <Field label="Date" htmlFor="doc_date" required error={errors.doc_date}>
-            <Input
-              id="doc_date"
-              type="date"
-              value={form.doc_date}
-              invalid={Boolean(errors.doc_date)}
-              onChange={set('doc_date')}
-            />
+            <ZaFieldLock field="doc_date" label="Date">
+              <Input
+                id="doc_date"
+                type="date"
+                value={form.doc_date}
+                invalid={Boolean(errors.doc_date)}
+                onChange={set('doc_date')}
+              />
+            </ZaFieldLock>
           </Field>
-          <DocField
-            modulePath="/lc"
-            label="Locational Decision No."
-            value={form.doc_no}
-            onChange={(value) => {
-              setForm((current) => ({ ...current, doc_no: value }))
-              setErrors((current) => ({ ...current, doc_no: undefined }))
-              setDuplicate(null)
-            }}
-            error={errors.doc_no}
-            lastDocNo={lastDocNo}
-            duplicate={duplicate}
-          />
-          <Field label="Name of Owner" htmlFor="owner_name" required error={errors.owner_name}>
-            <Input
-              id="owner_name"
-              value={form.owner_name}
-              invalid={Boolean(errors.owner_name)}
-              onChange={set('owner_name')}
-              placeholder="Full name of the owner"
+          <ZaFieldLock field="doc_no" label="Locational Decision No.">
+            <DocField
+              modulePath="/lc"
+              label="Locational Decision No."
+              value={form.doc_no}
+              onChange={(value) => {
+                setForm((current) => ({ ...current, doc_no: value }))
+                setErrors((current) => ({ ...current, doc_no: undefined }))
+                setDuplicate(null)
+              }}
+              error={errors.doc_no}
+              lastDocNo={lastDocNo}
+              duplicate={duplicate}
             />
+          </ZaFieldLock>
+          <Field label="Name of Owner" htmlFor="owner_name" required error={errors.owner_name}>
+            <ZaFieldLock field="owner_name" label="Name of Owner">
+              <Input
+                id="owner_name"
+                value={form.owner_name}
+                invalid={Boolean(errors.owner_name)}
+                onChange={set('owner_name')}
+                placeholder="Full name of the owner"
+              />
+            </ZaFieldLock>
           </Field>
         </FormSection>
 
         <FormSection title="Property" description="Location, zoning and the physical description of the project.">
           <Field label="Location of Property" htmlFor="barangay_number" required>
-            <BarangayPicker
-              ref={barangayRef}
-              value={form.barangay_id}
-              barangays={lookups.barangays}
-              error={errors.barangay_id}
-              onSelect={(nextId) => {
-                setForm((current) => ({ ...current, barangay_id: nextId }))
-                setErrors((current) => ({ ...current, barangay_id: undefined }))
-              }}
-              onLookupsChange={(next) => setLookups((current) => ({ ...current, barangays: next }))}
-              onDirtyChange={setBarangayDirty}
-            />
+            <ZaFieldLock field="barangay_id" label="Location of Property">
+              <BarangayPicker
+                ref={barangayRef}
+                value={form.barangay_id}
+                barangays={lookups.barangays}
+                error={errors.barangay_id}
+                onSelect={(nextId) => {
+                  setForm((current) => ({ ...current, barangay_id: nextId }))
+                  setErrors((current) => ({ ...current, barangay_id: undefined }))
+                }}
+                onLookupsChange={(next) => setLookups((current) => ({ ...current, barangays: next }))}
+                onDirtyChange={setBarangayDirty}
+              />
+            </ZaFieldLock>
           </Field>
           <Field label="Zoning Classification" htmlFor="classification_id" required error={errors.classification_id}>
-            <Select
-              id="classification_id"
-              value={form.classification_id}
-              invalid={Boolean(errors.classification_id)}
-              onChange={set('classification_id')}
-            >
-              <option value="">Select classification…</option>
-              {classificationOptions.map((item) => (
-                <option key={item.id} value={String(item.id)}>
-                  {item.name}
-                  {item.active ? '' : ' (inactive)'}
-                </option>
-              ))}
-            </Select>
+            <ZaFieldLock field="classification_id" label="Zoning Classification">
+              <Select
+                id="classification_id"
+                value={form.classification_id}
+                invalid={Boolean(errors.classification_id)}
+                onChange={set('classification_id')}
+              >
+                <option value="">Select classification…</option>
+                {classificationOptions.map((item) => (
+                  <option key={item.id} value={String(item.id)}>
+                    {item.name}
+                    {item.active ? '' : ' (inactive)'}
+                  </option>
+                ))}
+              </Select>
+            </ZaFieldLock>
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Total Land Area (sq. m.)" htmlFor="land_area" required error={errors.land_area}>
-              <NumberInput
-                id="land_area"
-                value={form.land_area}
-                invalid={Boolean(errors.land_area)}
-                onChange={(value) => {
-                  setForm((current) => ({ ...current, land_area: value }))
-                  setErrors((current) => ({ ...current, land_area: undefined }))
-                }}
-              />
+              <ZaFieldLock field="land_area" label="Total Land Area">
+                <NumberInput
+                  id="land_area"
+                  value={form.land_area}
+                  invalid={Boolean(errors.land_area)}
+                  onChange={(value) => {
+                    setForm((current) => ({ ...current, land_area: value }))
+                    setErrors((current) => ({ ...current, land_area: undefined }))
+                  }}
+                />
+              </ZaFieldLock>
             </Field>
             <Field label="Bldg. Coverage (sq. m.)" htmlFor="building_coverage" error={errors.building_coverage}>
-              <NumberInput
-                id="building_coverage"
-                value={form.building_coverage}
-                invalid={Boolean(errors.building_coverage)}
-                onChange={(value) => {
-                  setForm((current) => ({ ...current, building_coverage: value }))
-                  setErrors((current) => ({ ...current, building_coverage: undefined }))
-                }}
-              />
+              <ZaFieldLock field="building_coverage" label="Bldg. Coverage">
+                <NumberInput
+                  id="building_coverage"
+                  value={form.building_coverage}
+                  invalid={Boolean(errors.building_coverage)}
+                  onChange={(value) => {
+                    setForm((current) => ({ ...current, building_coverage: value }))
+                    setErrors((current) => ({ ...current, building_coverage: undefined }))
+                  }}
+                />
+              </ZaFieldLock>
             </Field>
           </div>
           <Field label="Lot No." htmlFor="lot_no" error={errors.lot_no}>
-            <Input id="lot_no" value={form.lot_no} onChange={set('lot_no')} placeholder="e.g. 1234-A" />
+            <ZaFieldLock field="lot_no" label="Lot No.">
+              <Input id="lot_no" value={form.lot_no} onChange={set('lot_no')} placeholder="e.g. 1234-A" />
+            </ZaFieldLock>
           </Field>
           <Field
             label="Type of Project"
@@ -508,14 +570,16 @@ export default function LCForm() {
             error={errors.project_type}
             hint="Start typing to reuse a project type from past entries."
           >
-            <Input
-              id="project_type"
-              list="lc-project-types"
-              value={form.project_type}
-              onChange={set('project_type')}
-              placeholder="e.g. Residential House"
-              autoComplete="off"
-            />
+            <ZaFieldLock field="project_type" label="Type of Project">
+              <Input
+                id="project_type"
+                list="lc-project-types"
+                value={form.project_type}
+                onChange={set('project_type')}
+                placeholder="e.g. Residential House"
+                autoComplete="off"
+              />
+            </ZaFieldLock>
             <datalist id="lc-project-types">
               {projectTypes.map((type) => (
                 <option key={type} value={type} />
@@ -524,30 +588,49 @@ export default function LCForm() {
           </Field>
         </FormSection>
 
-        <FormSection title="Decision" description="Record the zoning decision and any special conditions.">
-          <Field label="Decision" htmlFor="decision" required error={errors.decision}>
-            <DecisionToggle
-              value={form.decision}
-              onChange={(value) => {
-                setForm((current) => ({ ...current, decision: value }))
-                setErrors((current) => ({ ...current, decision: undefined }))
-              }}
-            />
-          </Field>
-          <Field
-            label="Special Condition/s (if any)"
-            htmlFor="special_conditions"
-            error={errors.special_conditions}
-            hint="Optional."
-          >
-            <Textarea id="special_conditions" value={form.special_conditions} onChange={set('special_conditions')} />
-          </Field>
-        </FormSection>
+        {canViewZa ? (
+          <FormSection title="Decision" description="Record the zoning decision and any special conditions.">
+            <Field label="Decision" htmlFor="decision" error={errors.decision}>
+              <DecisionToggle
+                value={form.decision}
+                onChange={(value) => {
+                  setForm((current) => ({ ...current, decision: value }))
+                  setErrors((current) => ({ ...current, decision: undefined }))
+                }}
+              />
+            </Field>
+            <Field
+              label="Special Condition/s (if any)"
+              htmlFor="special_conditions"
+              error={errors.special_conditions}
+              hint="Optional."
+            >
+              <ZaFieldLock field="special_conditions" label="Special Condition/s">
+                <Textarea id="special_conditions" value={form.special_conditions} onChange={set('special_conditions')} />
+              </ZaFieldLock>
+            </Field>
+          </FormSection>
+        ) : (
+          <FormSection title="Special conditions" description="Conditions attached to this clearance.">
+            <Field
+              label="Special Condition/s (if any)"
+              htmlFor="special_conditions"
+              error={errors.special_conditions}
+              hint="Optional."
+            >
+              <ZaFieldLock field="special_conditions" label="Special Condition/s">
+                <Textarea id="special_conditions" value={form.special_conditions} onChange={set('special_conditions')} />
+              </ZaFieldLock>
+            </Field>
+          </FormSection>
+        )}
 
         <FormSection title="Payment" description="Official receipt details for the fees collected.">
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="OR No." htmlFor="or_no" error={errors.or_no}>
-              <Input id="or_no" value={form.or_no} onChange={set('or_no')} />
+              <ZaFieldLock field="or_no" label="OR No.">
+                <Input id="or_no" value={form.or_no} onChange={set('or_no')} />
+              </ZaFieldLock>
             </Field>
             <Field
               label="OR Date"
@@ -555,27 +638,41 @@ export default function LCForm() {
               error={errors.or_date}
               hint="Cannot be earlier than the application date."
             >
-              <Input id="or_date" type="date" value={form.or_date} invalid={Boolean(errors.or_date)} onChange={set('or_date')} />
+              <ZaFieldLock field="or_date" label="OR Date">
+                <Input
+                  id="or_date"
+                  type="date"
+                  value={form.or_date}
+                  invalid={Boolean(errors.or_date)}
+                  onChange={set('or_date')}
+                />
+              </ZaFieldLock>
             </Field>
           </div>
           <Field label="Amount Paid" htmlFor="amount_paid" error={errors.amount_paid}>
-            <MoneyInput
-              id="amount_paid"
-              value={form.amount_paid}
-              invalid={Boolean(errors.amount_paid)}
-              onChange={(value) => {
-                setForm((current) => ({ ...current, amount_paid: value }))
-                setErrors((current) => ({ ...current, amount_paid: undefined }))
-              }}
-            />
+            <ZaFieldLock field="amount_paid" label="Amount Paid">
+              <MoneyInput
+                id="amount_paid"
+                value={form.amount_paid}
+                invalid={Boolean(errors.amount_paid)}
+                onChange={(value) => {
+                  setForm((current) => ({ ...current, amount_paid: value }))
+                  setErrors((current) => ({ ...current, amount_paid: undefined }))
+                }}
+              />
+            </ZaFieldLock>
           </Field>
         </FormSection>
 
         <FormSection
           title="Remarks"
-          description="Inspection remarks are open to all staff. ZA remarks are restricted and audited."
+          description={
+            canViewZa
+              ? 'Inspection remarks are open to all staff. ZA remarks are restricted and audited.'
+              : 'Inspection remarks for this record.'
+          }
         >
-          {canEditZa ? (
+          {canViewZa ? (
             <Field
               label="Remarks (Zoning Admin / OR use only)"
               htmlFor="remarks"
@@ -583,30 +680,29 @@ export default function LCForm() {
             >
               <Textarea id="remarks" value={form.remarks} onChange={set('remarks')} maxLength={4000} />
             </Field>
-          ) : (
-            <div>
-              <p className="label">Remarks (Zoning Admin / OR use only)</p>
-              <ZaReadOnly value={form.remarks} />
-            </div>
-          )}
+          ) : null}
           <Field label="Inspection Remarks" htmlFor="inspection_remarks" error={errors.inspection_remarks} hint="Optional.">
-            <Textarea id="inspection_remarks" value={form.inspection_remarks} onChange={set('inspection_remarks')} />
+            <ZaFieldLock field="inspection_remarks" label="Inspection Remarks">
+              <Textarea id="inspection_remarks" value={form.inspection_remarks} onChange={set('inspection_remarks')} />
+            </ZaFieldLock>
           </Field>
         </FormSection>
 
-        <FormSection
-          title="QR code"
-          description="Choose when the verification code becomes available. A QR code never makes a draft valid."
-        >
-          <QrPreference
-            value={form.qr_generation_mode}
-            onChange={(value) => setForm((current) => ({ ...current, qr_generation_mode: value }))}
-            moduleKey="lc"
-            recordId={recordId}
-            status={source?.status}
-            docNo={source?.doc_no}
-          />
-        </FormSection>
+        {canViewZa ? (
+          <FormSection
+            title="QR code"
+            description="Choose when the verification code becomes available. A QR code never makes a draft valid."
+          >
+            <QrPreference
+              value={form.qr_generation_mode}
+              onChange={(value) => setForm((current) => ({ ...current, qr_generation_mode: value }))}
+              moduleKey="lc"
+              recordId={recordId}
+              status={source?.status}
+              docNo={source?.doc_no}
+            />
+          </FormSection>
+        ) : null}
 
         {Object.values(errors).some(Boolean) ? (
           <Alert tone="danger" title="Some fields need attention">
@@ -622,6 +718,6 @@ export default function LCForm() {
         onReload={reload}
         onKeepMine={keepMine}
       />
-    </>
+    </ZaFieldLockProvider>
   )
 }

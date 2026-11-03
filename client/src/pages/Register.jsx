@@ -3,12 +3,12 @@ import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { useAuth } from '../lib/auth.jsx'
 import { api } from '../lib/api.js'
 import AuthLayout from '../components/AuthLayout.jsx'
-import { Alert, Button, Field, Input } from '../components/ui.jsx'
+import { Alert, Button, Field, Input, Select } from '../components/ui.jsx'
 
 export default function Register() {
   const { user, loading, register } = useAuth()
   const navigate = useNavigate()
-  const [form, setForm] = useState({ name: '', username: '', password: '', confirm: '' })
+  const [form, setForm] = useState({ name: '', username: '', password: '', confirm: '', role: '' })
   const [errors, setErrors] = useState({})
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -19,7 +19,11 @@ export default function Register() {
     api
       .get('/auth/setup')
       .then((data) => {
-        if (alive) setSetup(data)
+        if (!alive) return
+        setSetup(data)
+        if (data?.roles?.length) {
+          setForm((current) => (current.role ? current : { ...current, role: data.roles[0].slug }))
+        }
       })
       .catch(() => {})
     return () => {
@@ -43,6 +47,7 @@ export default function Register() {
     }
     if (form.password.length < 8) next.password = 'Use at least 8 characters.'
     if (form.confirm !== form.password) next.confirm = 'Passwords do not match.'
+    if (!setup?.needsSetup && !form.role) next.role = 'Choose the role you perform.'
     setErrors(next)
     setError('')
     if (Object.keys(next).length) return
@@ -52,6 +57,7 @@ export default function Register() {
         name: form.name.trim(),
         username: form.username.trim(),
         password: form.password,
+        role: form.role || undefined,
       })
       if (data.user) {
         navigate('/', { replace: true })
@@ -72,14 +78,16 @@ export default function Register() {
       description={
         setup?.needsSetup
           ? 'This first account becomes the Administrator. It is the only account that can approve staff.'
-          : 'Register with your real name. An administrator will approve the account and assign your role.'
+          : 'Register with your real name and the role you perform. An administrator or IT Administrator approves the account.'
       }
     >
       <div className="mt-4 space-y-3">
         {setup?.needsSetup ? (
           <Alert tone="info">You will be signed in immediately as the Administrator.</Alert>
         ) : (
-          <Alert tone="info">Accounts start pending. You cannot sign in until an administrator approves you.</Alert>
+          <Alert tone="info">
+            Accounts start pending. You cannot sign in until the account is approved with the role you chose below.
+          </Alert>
         )}
         {error ? <Alert tone="danger">{error}</Alert> : null}
       </div>
@@ -96,6 +104,28 @@ export default function Register() {
             onChange={change('name')}
           />
         </Field>
+        {setup && !setup.needsSetup ? (
+          <Field
+            label="Role"
+            htmlFor="role"
+            required
+            error={errors.role}
+            hint="Pick the job you do. The approver cannot change this afterwards; an Administrator or IT Administrator can."
+          >
+            <Select
+              id="role"
+              value={form.role}
+              invalid={Boolean(errors.role)}
+              onChange={change('role')}
+            >
+              {(setup?.roles || []).map((option) => (
+                <option key={option.slug} value={option.slug}>
+                  {option.label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        ) : null}
         <Field label="Username" htmlFor="username" required error={errors.username} hint="Used to sign in. No spaces.">
           <Input
             id="username"
@@ -131,7 +161,7 @@ export default function Register() {
         </Button>
       </form>
 
-      <div className="mt-5 border-t border-[var(--border)] pt-4 text-[12.5px] text-[var(--ink-2)]">
+      <div className="mt-5 border-t border-[var(--border)] pt-4 text-[13.5px] text-[var(--ink-2)]">
         Already have an account?{' '}
         <Link to="/login" className="font-medium text-[var(--accent)] hover:underline">
           Sign in

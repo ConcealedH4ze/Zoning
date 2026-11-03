@@ -10,7 +10,10 @@ function initialTheme() {
   } catch {
     /* storage can be unavailable in locked-down browsers */
   }
-  return window.matchMedia?.('(prefers-color-scheme: dark)').matches || false
+  // Light is the default regardless of the operating system setting: the warm
+  // light palette reads better on older office monitors and under bright
+  // fluorescent lighting. Dark mode stays one click away in Appearance.
+  return false
 }
 
 export function ThemeProvider({ children }) {

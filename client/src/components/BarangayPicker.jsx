@@ -77,7 +77,7 @@ function ManageBarangaysModal({ open, onClose, barangays, currentId, onSaved }) 
         {error ? <Alert tone="danger">{error}</Alert> : null}
         {notice ? <Alert tone="success">{notice}</Alert> : null}
         {barangays.length === 0 ? (
-          <p className="text-[12.5px] text-[var(--ink-3)]">
+          <p className="text-[13.5px] text-[var(--ink-3)]">
             No barangays yet. Enter a number and name in the form; the new pair is added when you finish typing.
           </p>
         ) : (
@@ -122,8 +122,8 @@ function ManageBarangaysModal({ open, onClose, barangays, currentId, onSaved }) 
                   ) : (
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="truncate text-[12.5px] font-medium text-[var(--ink)]">{labelFor(barangay)}</p>
-                        {current ? <p className="mt-0.5 text-[10.5px] text-[var(--accent)]">Selected location</p> : null}
+                        <p className="truncate text-[13.5px] font-medium text-[var(--ink)]">{labelFor(barangay)}</p>
+                        {current ? <p className="mt-0.5 text-[11.5px] text-[var(--accent)]">Selected location</p> : null}
                       </div>
                       <button
                         type="button"
@@ -418,7 +418,7 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
                   type="button"
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => choose(item)}
-                  className="block w-full rounded-md px-2 py-1.5 text-left text-[12px] text-[var(--ink-2)] hover:bg-[var(--surface-2)]"
+                  className="block w-full rounded-md px-2 py-1.5 text-left text-[13px] text-[var(--ink-2)] hover:bg-[var(--surface-2)]"
                 >
                   {labelFor(item)}
                 </button>
@@ -447,7 +447,7 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
                   type="button"
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => choose(item)}
-                  className="block w-full rounded-md px-2 py-1.5 text-left text-[12px] text-[var(--ink-2)] hover:bg-[var(--surface-2)]"
+                  className="block w-full rounded-md px-2 py-1.5 text-left text-[13px] text-[var(--ink-2)] hover:bg-[var(--surface-2)]"
                 >
                   {labelFor(item)}
                 </button>
@@ -487,7 +487,7 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
         </div>
         <button
           type="button"
-          className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[var(--accent)] hover:underline"
+          className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium text-[var(--accent)] hover:underline"
           onClick={() => setManageOpen(true)}
         >
           <Pencil size={11} /> Manage barangays
@@ -495,7 +495,7 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
       </div>
 
       {busy ? (
-        <p className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-[var(--ink-3)]">
+        <p className="mt-1 inline-flex items-center gap-1.5 text-[12px] text-[var(--ink-3)]">
           <Spinner size={11} /> Adding barangay…
         </p>
       ) : null}

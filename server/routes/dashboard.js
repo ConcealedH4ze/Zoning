@@ -22,18 +22,25 @@ router.get(
       )
       .get(`${month}-%`)
 
-    const decisions = db
-      .prepare(
-        `SELECT COALESCE(SUM(CASE WHEN decision = 'Granted' THEN 1 ELSE 0 END), 0) AS granted,
-                COALESCE(SUM(CASE WHEN decision = 'Denied' THEN 1 ELSE 0 END), 0) AS denied
-           FROM locational_clearances WHERE deleted_at IS NULL AND status = 'complete'`,
-      )
-      .get()
+    const isZa = req.user.role === 'za'
+    // Granted/Denied and the awaiting-decision count are ZA-only. A complete LC
+    // without a decision is waiting for ZA to record it.
+    const decisions = isZa
+      ? db
+          .prepare(
+            `SELECT COALESCE(SUM(CASE WHEN decision = 'Granted' THEN 1 ELSE 0 END), 0) AS granted,
+                    COALESCE(SUM(CASE WHEN decision = 'Denied' THEN 1 ELSE 0 END), 0) AS denied,
+                    COALESCE(SUM(CASE WHEN decision IS NULL OR TRIM(decision) = '' THEN 1 ELSE 0 END), 0) AS awaiting
+               FROM locational_clearances WHERE deleted_at IS NULL AND status = 'complete'`,
+          )
+          .get()
+      : null
 
     const recent = [
       ...db
         .prepare(
-          `SELECT id, doc_no, owner_name AS owner, doc_date AS date, decision AS status, created_at
+          `SELECT id, doc_no, owner_name AS owner, doc_date AS date,
+                  ${isZa ? 'decision' : "'Issued'"} AS status, created_at
              FROM locational_clearances WHERE deleted_at IS NULL AND status = 'complete'
              ORDER BY created_at DESC LIMIT 6`,
         )
@@ -72,7 +79,15 @@ router.get(
       },
       month,
       monthCollection: Number(collection.total || 0),
-      decisions: { granted: Number(decisions.granted || 0), denied: Number(decisions.denied || 0) },
+      ...(isZa
+        ? {
+            decisions: {
+              granted: Number(decisions.granted || 0),
+              denied: Number(decisions.denied || 0),
+              awaitingDecision: Number(decisions.awaiting || 0),
+            },
+          }
+        : {}),
       recent,
       pendingUsers: 0,
     })

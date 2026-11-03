@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Check, DatabaseBackup, HardDriveDownload, Pencil, Plus, ShieldCheck, X } from 'lucide-react'
 import { api, downloadFile, saveBlob } from '../lib/api.js'
+import { useAuth } from '../lib/auth.jsx'
 import { useToast } from '../lib/toast.jsx'
 import { formatDateTime } from '../lib/format.js'
 import { Alert, Badge, Button, Field, Input, PageHeader, SectionCard, Spinner } from '../components/ui.jsx'
@@ -13,6 +14,9 @@ function formatSize(bytes) {
 
 export default function Settings() {
   const toast = useToast()
+  const { permissions } = useAuth()
+  const canManageClassifications = Boolean(permissions?.canManageClassifications)
+  const canManageBackups = Boolean(permissions?.canManageBackups)
   const [lookups, setLookups] = useState({ classifications: [] })
   const [loading, setLoading] = useState(true)
   const [classificationName, setClassificationName] = useState('')
@@ -41,10 +45,11 @@ export default function Settings() {
   }
 
   useEffect(() => {
-    loadLookups()
-    loadBackups()
+    if (canManageClassifications) loadLookups()
+    else setLoading(false)
+    if (canManageBackups) loadBackups()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [canManageClassifications, canManageBackups])
 
   const addClassification = async (event) => {
     event.preventDefault()
@@ -114,10 +119,17 @@ export default function Settings() {
       <PageHeader
         eyebrow="Configuration"
         title="Settings"
-        description="Classifications and backups. Barangays are added and renamed while encoding LC and ZC records."
+        description={
+          canManageClassifications && canManageBackups
+            ? 'Classifications and backups. Barangays are added and renamed while encoding LC and ZC records.'
+            : canManageClassifications
+              ? 'Zoning classifications. Barangays are added and renamed while encoding LC and ZC records.'
+              : 'Database snapshots and backups. Zoning classifications are maintained by an Administrator or Zoning Administrator.'
+        }
       />
 
       <div className="space-y-4">
+        {canManageClassifications ? (
         <SectionCard
           title="Zoning classifications"
           description="Used by the LC zoning field, the ZC existing classification and the area rows. Deactivating hides a value from new entries without touching saved records."
@@ -228,13 +240,15 @@ export default function Settings() {
             </Alert>
           ) : null}
         </SectionCard>
+        ) : null}
 
+        {canManageBackups ? (
         <SectionCard
           title="Database & backups"
           description="A snapshot of the database is written automatically once a day while the server is running. Keep the folder on a second drive."
           actions={
             <Badge tone="neutral">
-              <ShieldCheck size={11} /> Admin only
+              <ShieldCheck size={11} /> Administrator & IT
             </Badge>
           }
         >
@@ -246,24 +260,24 @@ export default function Settings() {
             <>
               <div className="grid gap-3 sm:grid-cols-3">
                 <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3">
-                  <p className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-3)]">
+                  <p className="text-[11.5px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-3)]">
                     Backup folder
                   </p>
-                  <p className="mt-1 break-all font-mono text-[11px] text-[var(--ink-2)]">{backups.folder}</p>
+                  <p className="mt-1 break-all font-mono text-[12px] text-[var(--ink-2)]">{backups.folder}</p>
                 </div>
                 <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3">
-                  <p className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-3)]">
+                  <p className="text-[11.5px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-3)]">
                     Last backup
                   </p>
-                  <p className="mt-1 text-[11.5px] text-[var(--ink-2)]">
+                  <p className="mt-1 text-[12.5px] text-[var(--ink-2)]">
                     {backups.lastBackupAt ? formatDateTime(backups.lastBackupAt) : 'No backup yet'}
                   </p>
                 </div>
                 <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3">
-                  <p className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-3)]">
+                  <p className="text-[11.5px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-3)]">
                     Retention
                   </p>
-                  <p className="mt-1 text-[11.5px] text-[var(--ink-2)]">{backups.retention} backup files</p>
+                  <p className="mt-1 text-[12.5px] text-[var(--ink-2)]">{backups.retention} backup files</p>
                 </div>
               </div>
 
@@ -289,9 +303,9 @@ export default function Settings() {
                     <tbody>
                       {backups.files.slice(0, 6).map((file) => (
                         <tr key={file.filename}>
-                          <td className="font-mono text-[11px]">{file.filename}</td>
-                          <td className="text-[12px] text-[var(--ink-2)]">{formatDateTime(file.at)}</td>
-                          <td className="text-right text-[12px] tabular-nums text-[var(--ink-2)]">
+                          <td className="font-mono text-[12px]">{file.filename}</td>
+                          <td className="text-[13px] text-[var(--ink-2)]">{formatDateTime(file.at)}</td>
+                          <td className="text-right text-[13px] tabular-nums text-[var(--ink-2)]">
                             {formatSize(file.size)}
                           </td>
                         </tr>
@@ -302,16 +316,20 @@ export default function Settings() {
               ) : null}
 
               <p className="hint">
-                Automatic backups run at 2:00 AM daily. Set <code className="text-[11px]">BACKUP_DIR</code> in{' '}
-                <code className="text-[11px]">.env</code> to the second drive chosen by LGU IT.
+                Automatic backups run at 2:00 AM daily. Set <code className="text-[12px]">BACKUP_DIR</code> in{' '}
+                <code className="text-[12px]">.env</code> to the second drive chosen by LGU IT.
               </p>
             </>
           )}
         </SectionCard>
+        ) : null}
 
-        <p className="px-1 pb-2 text-[11px] leading-relaxed text-[var(--ink-3)]">
-          Roles are assigned by an administrator on the Users page. Zoning Administrator roles unlock the restricted
-          remark fields; see the user list to add or remove the role. Barangays are managed from the LC and ZC forms.
+        <p className="px-1 pb-2 text-[12px] leading-relaxed text-[var(--ink-3)]">
+          Employees choose their role at registration; an Administrator or IT Administrator can change it on the Users page.{' '}
+          {canManageClassifications
+            ? 'The Zoning Administrator role unlocks the restricted remark fields.'
+            : 'Zoning classifications are maintained by an Administrator or Zoning Administrator.'}{' '}
+          Barangays are managed from the LC and ZC forms.
         </p>
       </div>
     </>

@@ -25,10 +25,10 @@ function ZaBlock({ value, canEdit, label }) {
   if (!canEdit) return <ZaReadOnly value={value} label="Zoning Administrator only" />
   return (
     <div className="rounded-lg border border-[var(--ok-border)] bg-[var(--ok-soft)] px-3.5 py-3">
-      <div className="mb-1 flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--ok)]">
+      <div className="mb-1 flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-[0.08em] text-[var(--ok)]">
         <ShieldCheck size={12} strokeWidth={2.2} /> {label}
       </div>
-      <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-[var(--ink)]">
+      <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-[var(--ink)]">
         {value ? value : <span className="italic text-[var(--ink-3)]">Nothing written yet. Use Edit to add your remarks.</span>}
       </p>
     </div>
@@ -56,6 +56,8 @@ export default function RecordDetail({ moduleKey }) {
   const [history, setHistory] = useState(null)
   const [refreshKey, setRefreshKey] = useState(0)
   const canEditZa = Boolean(permissions?.canEditZaFields)
+  const canViewZa = Boolean(permissions?.canViewZaFields)
+  const canGenerateQr = Boolean(permissions?.canGenerateQr)
 
   useEffect(() => {
     let alive = true
@@ -179,36 +181,43 @@ export default function RecordDetail({ moduleKey }) {
       <div className="page-in mb-5">
         <Link
           to={config.path}
-          className="mb-3 inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--ink-3)] hover:text-[var(--ink)]"
+          className="mb-3 inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--ink-3)] hover:text-[var(--ink)]"
         >
           <ArrowLeft size={13} /> {config.plural}
         </Link>
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
           <div className="min-w-0">
-            <p className="text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-3)]">{config.label}</p>
+            <p className="text-[11.5px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-3)]">{config.label}</p>
             <div className="mt-1 flex flex-wrap items-center gap-2">
-              <h1 className="break-words text-[23px] font-semibold leading-tight tracking-[-0.02em] text-[var(--ink)] md:text-[26px]">
+              <h1 className="break-words text-[24px] font-semibold leading-tight tracking-[-0.02em] text-[var(--ink)] md:text-[27px]">
                 {record.doc_no || 'Untitled draft'}
               </h1>
-              <StatusBadge status={record.status} />
-              {!isDraft && isLc ? <StatusBadge status={status} /> : null}
+              <StatusBadge
+                status={record.status}
+                label={!canViewZa && record.status === 'complete' ? 'Submitted' : undefined}
+              />
+              {!isDraft && isLc && canViewZa ? <StatusBadge status={status} /> : null}
               {!isDraft && !isLc ? <Badge tone="granted">Issued</Badge> : null}
               {isOp && record.manual_override ? <Badge tone="warn">Manual LC</Badge> : null}
             </div>
-            <p className="mt-1.5 text-[13px] text-[var(--ink-2)]">
+            <p className="mt-1.5 text-[14px] text-[var(--ink-2)]">
               {owner || '—'} · {formatDate(date)}
             </p>
             {isDraft ? (
-              <p className="mt-1 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+              <p className="mt-1 text-[12.5px] leading-relaxed text-[var(--ink-3)]">
                 {record.created_by_name ? `Started by ${record.created_by_name}` : 'Shared draft'}
                 {record.updated_by_name && record.updated_by_name !== record.created_by_name
                   ? ` · last edited by ${record.updated_by_name}`
                   : ''}
-                {missing.length ? ` · missing ${missing.length}: ${missing.join(', ')}` : ' · ready to complete'}
+                {missing.length
+                  ? ` · missing ${missing.length}: ${missing.join(', ')}`
+                  : canViewZa
+                    ? ' · ready to complete'
+                    : ' · ready to submit'}
               </p>
             ) : record.completed_by_name ? (
-              <p className="mt-1 text-[11.5px] text-[var(--ink-3)]">
-                Completed by {record.completed_by_name}
+              <p className="mt-1 text-[12.5px] text-[var(--ink-3)]">
+                {canViewZa ? 'Completed' : 'Submitted'} by {record.completed_by_name}
                 {record.completed_at ? ` on ${formatDateTime(record.completed_at)}` : ''}
               </p>
             ) : null}
@@ -262,10 +271,12 @@ export default function RecordDetail({ moduleKey }) {
                 </DetailRow>
                 <DetailRow label="Type of Project">{record.project_type || '—'}</DetailRow>
               </SectionCard>
-              <SectionCard title="Decision">
-                <DetailRow label="Decision">
-                  <StatusBadge status={record.decision} />
-                </DetailRow>
+              <SectionCard title={canViewZa ? 'Decision' : 'Special conditions'}>
+                {canViewZa ? (
+                  <DetailRow label="Decision">
+                    <StatusBadge status={record.decision} />
+                  </DetailRow>
+                ) : null}
                 <DetailRow label="Special Condition/s">
                   <TextValue>{record.special_conditions}</TextValue>
                 </DetailRow>
@@ -279,13 +290,15 @@ export default function RecordDetail({ moduleKey }) {
               </SectionCard>
               <SectionCard title="Remarks">
                 <div className="space-y-4">
-                  <div>
-                    <p className="label">{config.zaFieldLabel}</p>
-                    <ZaBlock value={record.remarks} canEdit={canEditZa} label="Zoning Administrator" />
-                  </div>
+                  {canViewZa ? (
+                    <div>
+                      <p className="label">{config.zaFieldLabel}</p>
+                      <ZaBlock value={record.remarks} canEdit={canEditZa} label="Zoning Administrator" />
+                    </div>
+                  ) : null}
                   <div>
                     <p className="label">Inspection Remarks</p>
-                    <p className="whitespace-pre-wrap rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3.5 py-3 text-[13px]">
+                    <p className="whitespace-pre-wrap rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3.5 py-3 text-[14px]">
                       {record.inspection_remarks || <span className="text-[var(--ink-3)]">—</span>}
                     </p>
                   </div>
@@ -329,9 +342,11 @@ export default function RecordDetail({ moduleKey }) {
                   <span className="tabular-nums font-medium">{formatMoney(record.amount_paid)}</span>
                 </DetailRow>
               </SectionCard>
-              <SectionCard title="ZA Comment">
-                <ZaBlock value={record.za_comment} canEdit={canEditZa} label="Zoning Administrator" />
-              </SectionCard>
+              {canViewZa ? (
+                <SectionCard title="ZA Comment">
+                  <ZaBlock value={record.za_comment} canEdit={canEditZa} label="Zoning Administrator" />
+                </SectionCard>
+              ) : null}
             </>
           ) : null}
 
@@ -377,7 +392,7 @@ export default function RecordDetail({ moduleKey }) {
                     </table>
                   </div>
                 ) : (
-                  <p className="py-4 text-center text-[12.5px] text-[var(--ink-3)]">No area breakdown encoded.</p>
+                  <p className="py-4 text-center text-[13.5px] text-[var(--ink-3)]">No area breakdown encoded.</p>
                 )}
               </SectionCard>
               <SectionCard title="Payment">
@@ -386,25 +401,29 @@ export default function RecordDetail({ moduleKey }) {
                   <span className="tabular-nums font-medium">{formatMoney(record.amount_paid)}</span>
                 </DetailRow>
               </SectionCard>
-              <SectionCard title="Remarks">
-                <ZaBlock value={record.remarks} canEdit={canEditZa} label="Zoning Administrator" />
-              </SectionCard>
+              {canViewZa ? (
+                <SectionCard title="Remarks">
+                  <ZaBlock value={record.remarks} canEdit={canEditZa} label="Zoning Administrator" />
+                </SectionCard>
+              ) : null}
             </>
           ) : null}
         </div>
 
         <aside className="space-y-4">
-          <QrPanel
-            qr={data.qr}
-            docNo={record.doc_no}
-            moduleKey={moduleKey}
-            recordId={record.id}
-            draft={isDraft}
-            qrGenerationMode={record.qr_generation_mode}
-          />
+          {canGenerateQr ? (
+            <QrPanel
+              qr={data.qr}
+              docNo={record.doc_no}
+              moduleKey={moduleKey}
+              recordId={record.id}
+              draft={isDraft}
+              qrGenerationMode={record.qr_generation_mode}
+            />
+          ) : null}
 
           <SectionCard title="Record details">
-            <DetailRow label="Status">{isDraft ? 'Draft' : 'Complete'}</DetailRow>
+            <DetailRow label="Status">{isDraft ? 'Draft' : canViewZa ? 'Complete' : 'Submitted'}</DetailRow>
             <DetailRow label="Encoded by">{record.created_by_name || '—'}</DetailRow>
             <DetailRow label="Date encoded">{formatDateTime(record.created_at)}</DetailRow>
             <DetailRow label="Last edited by">{record.updated_by_name || '—'}</DetailRow>
@@ -414,21 +433,25 @@ export default function RecordDetail({ moduleKey }) {
 
           <SectionCard title="Activity" description="Created, edited, completed and reopened">
             {activity.length === 0 ? (
-              <p className="text-[12px] text-[var(--ink-3)]">No activity recorded yet.</p>
+              <p className="text-[13px] text-[var(--ink-3)]">No activity recorded yet.</p>
             ) : (
               <ol className="max-h-[320px] space-y-3 overflow-y-auto pr-1">
                 {activity.map((entry) => (
                   <li key={entry.id} className="border-l-2 border-[var(--border)] pl-3">
-                    <p className="text-[11px] text-[var(--ink-3)]">
+                    <p className="text-[12px] text-[var(--ink-3)]">
                       {entry.user_name || 'Unknown'} · {formatDateTime(entry.created_at)}
                     </p>
-                    <p className="mt-0.5 text-[12px] text-[var(--ink)]">
+                    <p className="mt-0.5 text-[13px] text-[var(--ink)]">
                       {entry.action === 'create'
                         ? 'Created the draft'
                         : entry.action === 'complete'
-                          ? 'Marked the record complete'
+                          ? canViewZa
+                            ? 'Marked the record complete'
+                            : 'Submitted the record to ZA'
                           : entry.action === 'reopen'
-                            ? 'Reopened the record as a draft'
+                            ? canViewZa
+                              ? 'Reopened the record as a draft'
+                              : 'Returned the record for edits'
                             : entry.action === 'delete'
                               ? 'Deleted the record'
                               : entry.field
@@ -436,7 +459,7 @@ export default function RecordDetail({ moduleKey }) {
                                 : 'Edited the record'}
                     </p>
                     {entry.field && entry.action === 'update' && (entry.old_value || entry.new_value) ? (
-                      <p className="mt-0.5 break-words text-[11px] text-[var(--ink-3)]">
+                      <p className="mt-0.5 break-words text-[12px] text-[var(--ink-3)]">
                         {entry.old_value ? `${entry.old_value} → ` : ''}
                         {entry.new_value || '—'}
                       </p>
@@ -455,20 +478,20 @@ export default function RecordDetail({ moduleKey }) {
                   <SkeletonBlock className="h-4 w-3/4" />
                 </div>
               ) : history.length === 0 ? (
-                <p className="text-[12px] text-[var(--ink-3)]">No changes to this field yet.</p>
+                <p className="text-[13px] text-[var(--ink-3)]">No changes to this field yet.</p>
               ) : (
                 <ol className="max-h-[260px] space-y-3 overflow-y-auto pr-1">
                   {history.map((entry) => (
                     <li key={entry.id} className="border-l-2 border-[var(--border)] pl-3">
-                      <p className="text-[11px] text-[var(--ink-3)]">
+                      <p className="text-[12px] text-[var(--ink-3)]">
                         {entry.user_name || 'Unknown'} · {formatDateTime(entry.created_at)}
                       </p>
                       {entry.old_value ? (
-                        <p className="mt-1 text-[11.5px] text-[var(--ink-3)] line-through decoration-[var(--border-strong)]">
+                        <p className="mt-1 text-[12.5px] text-[var(--ink-3)] line-through decoration-[var(--border-strong)]">
                           {entry.old_value}
                         </p>
                       ) : null}
-                      <p className="mt-0.5 whitespace-pre-wrap text-[12px] text-[var(--ink)]">{entry.new_value || '—'}</p>
+                      <p className="mt-0.5 whitespace-pre-wrap text-[13px] text-[var(--ink)]">{entry.new_value || '—'}</p>
                     </li>
                   ))}
                 </ol>

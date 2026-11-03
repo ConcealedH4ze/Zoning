@@ -103,11 +103,12 @@ async function registerAndApprove(username, name, role) {
     name,
     username,
     password: 'InitialPass123!',
+    role,
   })
   assert.equal(registration.status, 201, registration.text)
   assert.equal(registration.body.status, 'pending')
   const id = await userIdFor(username)
-  const approval = await admin.post(`/api/users/${id}/approve`, { role })
+  const approval = await admin.post(`/api/users/${id}/approve`, {})
   assert.equal(approval.status, 200, approval.text)
   const client = new Client()
   const login = await client.post('/api/auth/login', { username, password: 'InitialPass123!' })
@@ -116,6 +117,7 @@ async function registerAndApprove(username, name, role) {
   return client
 }
 
+// Decision is ZA-only, so non-ZA fixtures never send it.
 const lcDraft = (overrides = {}) => ({
   doc_no: 'LC-DRAFT-0001',
   doc_date: '2026-01-10',
@@ -123,7 +125,6 @@ const lcDraft = (overrides = {}) => ({
   barangay_id: barangayId,
   classification_id: classificationId,
   land_area: '120.50',
-  decision: 'Granted',
   ...overrides,
 })
 
@@ -195,6 +196,114 @@ after(async () => {
   fs.rmSync(testDir, { recursive: true, force: true })
 })
 
+test('IT Administrator runs accounts and backups but not zoning classifications', async () => {
+  const pending = new Client()
+  const registration = await pending.post('/api/auth/register', {
+    name: 'IT Role Test',
+    username: 'it_role_test',
+    password: 'InitialPass123!',
+    role: 'encoder',
+  })
+  assert.equal(registration.status, 201, registration.text)
+  const id = await userIdFor('it_role_test')
+  const approval = await admin.post(`/api/users/${id}/approve`, {})
+  assert.equal(approval.status, 200, approval.text)
+  const promoted = await admin.patch(`/api/users/${id}`, { role: 'it_admin' })
+  assert.equal(promoted.status, 200, promoted.text)
+
+  const itAdmin = new Client()
+  const login = await itAdmin.post('/api/auth/login', { username: 'it_role_test', password: 'InitialPass123!' })
+  assert.equal(login.status, 200, login.text)
+  assert.equal(login.body.user.roleLabel, 'IT Administrator')
+  const permissions = login.body.user.permissions
+  assert.equal(permissions.canManageUsers, true)
+  assert.equal(permissions.canManageBackups, true)
+  assert.equal(permissions.canViewAdminAudit, true)
+  assert.equal(permissions.canAccessSettings, true)
+  assert.equal(permissions.canManageClassifications, false)
+  assert.equal(permissions.canViewRecords, false)
+  assert.equal(permissions.canAssignRoles, true)
+
+  const classification = await itAdmin.post('/api/classifications', { name: 'IT Should Not Add This' })
+  assert.equal(classification.status, 403, classification.text)
+  const rename = await itAdmin.patch(`/api/classifications/${classificationId}`, { name: 'IT Rename' })
+  assert.equal(rename.status, 403, rename.text)
+
+  const backups = await itAdmin.get('/api/admin/backups')
+  assert.equal(backups.status, 200, backups.text)
+  const overview = await itAdmin.get('/api/admin/overview')
+  assert.equal(overview.status, 200, overview.text)
+  const audit = await itAdmin.get('/api/audit')
+  assert.equal(audit.status, 200, audit.text)
+  const accounts = await itAdmin.get('/api/users')
+  assert.equal(accounts.status, 200, accounts.text)
+
+  const records = await itAdmin.get('/api/lc')
+  assert.equal(records.status, 403, records.text)
+  assert.equal(records.body.code, 'admin_no_record_access')
+
+  // Approval keeps the role the employee requested and cannot be used to assign one.
+  const requested = new Client()
+  const requestedRegistration = await requested.post('/api/auth/register', {
+    name: 'Requested ZA',
+    username: 'requested_za',
+    password: 'InitialPass123!',
+    role: 'za',
+  })
+  assert.equal(requestedRegistration.status, 201, requestedRegistration.text)
+  const requestedId = await userIdFor('requested_za')
+  const approvedAsRequested = await itAdmin.post(`/api/users/${requestedId}/approve`, { role: 'encoder' })
+  assert.equal(approvedAsRequested.status, 200, approvedAsRequested.text)
+  assert.equal(approvedAsRequested.body.user.role, 'za')
+  assert.equal(approvedAsRequested.body.user.roleLabel, 'Zoning Administrator')
+
+  // An IT Administrator can grant the Administrator role and later take it back.
+  const promotedToAdmin = await itAdmin.patch(`/api/users/${requestedId}`, { role: 'admin' })
+  assert.equal(promotedToAdmin.status, 200, promotedToAdmin.text)
+  assert.equal(promotedToAdmin.body.user.role, 'admin')
+  assert.equal(promotedToAdmin.body.user.roleLabel, 'Administrator')
+  const demotedBack = await itAdmin.patch(`/api/users/${requestedId}`, { role: 'za' })
+  assert.equal(demotedBack.status, 200, demotedBack.text)
+  assert.equal(demotedBack.body.user.role, 'za')
+
+  const forbiddenRole = await new Client().post('/api/auth/register', {
+    name: 'Sneaky Admin',
+    username: 'sneaky_admin',
+    password: 'InitialPass123!',
+    role: 'admin',
+  })
+  assert.equal(forbiddenRole.status, 422, forbiddenRole.text)
+  assert.ok(forbiddenRole.body.fieldErrors?.role)
+
+  const adminClassification = await admin.post('/api/classifications', { name: 'Admin Only Classification' })
+  assert.equal(adminClassification.status, 201, adminClassification.text)
+})
+
+test('Zoning Administrator manages zoning classifications but not backups or accounts', async () => {
+  const me = await za.get('/api/auth/me')
+  assert.equal(me.status, 200, me.text)
+  const permissions = me.body.user.permissions
+  assert.equal(permissions.canManageClassifications, true)
+  assert.equal(permissions.canAccessSettings, true)
+  assert.equal(permissions.canManageBackups, false)
+  assert.equal(permissions.canManageUsers, false)
+
+  const created = await za.post('/api/classifications', { name: 'ZA Classification' })
+  assert.equal(created.status, 201, created.text)
+  const renamed = await za.patch(`/api/classifications/${created.body.classification.id}`, {
+    name: 'ZA Classification Renamed',
+  })
+  assert.equal(renamed.status, 200, renamed.text)
+  assert.equal(renamed.body.classification.name, 'ZA Classification Renamed')
+
+  const backups = await za.get('/api/admin/backups')
+  assert.equal(backups.status, 403, backups.text)
+  const accounts = await za.get('/api/users')
+  assert.equal(accounts.status, 403, accounts.text)
+  const overview = await za.get('/api/admin/overview')
+  assert.equal(overview.status, 403, overview.text)
+})
+
 test('Admin is rejected by every zoning-record and dashboard endpoint', async () => {
   const endpoints = [
     ['get', '/api/lc'],
@@ -249,7 +358,7 @@ test('Admin is rejected by every zoning-record and dashboard endpoint', async ()
 
   const userList = await admin.get('/api/users')
   assert.equal(userList.status, 200)
-  const selfDemote = await admin.post(`/api/users/${users.IT_Admin_Test}/approve`, { role: 'za' })
+  const selfDemote = await admin.patch(`/api/users/${users.IT_Admin_Test}`, { role: 'za' })
   assert.equal(selfDemote.status, 409, selfDemote.text)
   assert.equal(selfDemote.body.code, 'self_change')
   const stillAdmin = await admin.get('/api/auth/me')
@@ -359,21 +468,34 @@ test('Import adds unknown barangays automatically and reports the count', async 
 })
 
 test('Encoder and Monitoring cannot write ZA-only fields', async () => {
-  const create = await encoder.post('/api/lc', lcDraft({ doc_no: 'LC-ZA-0001', remarks: 'Not allowed' }))
-  assert.equal(create.status, 403, create.text)
-  assert.equal(create.body.code, 'za_field_forbidden')
+  for (const payload of [
+    { remarks: 'Not allowed' },
+    { decision: 'Granted' },
+    { qr_generation_mode: 'during_draft' },
+  ]) {
+    const create = await encoder.post('/api/lc', lcDraft({ doc_no: 'LC-ZA-0001', ...payload }))
+    assert.equal(create.status, 403, create.text)
+    assert.equal(create.body.code, 'za_field_forbidden')
+  }
 
   const draft = await encoder.post('/api/lc', lcDraft({ doc_no: 'LC-ZA-0002' }))
   assert.equal(draft.status, 201, draft.text)
   const id = draft.body.record.id
   const version = draft.body.record.version
+  // The fields are absent from the response, not merely rejected on write.
+  for (const field of ['decision', 'remarks', 'qr_generation_mode']) {
+    assert.equal(draft.body.record[field], undefined, `Encoder create must omit ${field}.`)
+  }
 
-  const viaMerge = await monitoring.patch(`/api/lc/${id}/merge`, {
-    version,
-    changes: { remarks: { from: '', to: 'Monitoring cannot write this' } },
-  })
-  assert.equal(viaMerge.status, 403, viaMerge.text)
-  assert.equal(viaMerge.body.code, 'za_field_forbidden')
+  for (const changes of [
+    { remarks: { from: '', to: 'Monitoring cannot write this' } },
+    { decision: { from: null, to: 'Granted' } },
+    { qr_generation_mode: { from: 'on_complete', to: 'during_draft' } },
+  ]) {
+    const viaMerge = await monitoring.patch(`/api/lc/${id}/merge`, { version, changes })
+    assert.equal(viaMerge.status, 403, viaMerge.text)
+    assert.equal(viaMerge.body.code, 'za_field_forbidden')
+  }
 
   const viaPut = await encoder.put(`/api/lc/${id}`, {
     ...lcDraft({ doc_no: 'LC-ZA-0002', remarks: 'Still not allowed' }),
@@ -423,7 +545,7 @@ test('Draft saves partial data, reports missing fields, and completes', async ()
   assert.equal(completed.body.record.completed_by_name, 'Record Encoder')
   assert.ok(completed.body.record.completed_at)
 
-  const qr = await encoder.get(`/api/lc/${draft.id}/qr`)
+  const qr = await za.get(`/api/lc/${draft.id}/qr`)
   assert.equal(qr.status, 200, qr.text)
   assert.ok(qr.body.dataUrl.startsWith('data:image/png;base64,'))
 })
@@ -622,25 +744,35 @@ test('Drafts are excluded from collections, dashboard counts, default export and
   assert.equal(verification.body.docNo, undefined)
 })
 
-test('QR generation preference defaults, persists, and rejects invalid values', async () => {
+test('QR generation preference is ZA-only', async () => {
   const lc = await encoder.post('/api/lc', lcDraft({ doc_no: 'LC-QRMODE-0001' }))
   assert.equal(lc.status, 201, lc.text)
-  assert.equal(lc.body.record.qr_generation_mode, 'on_complete')
+  // Non-ZA never sees the preference at all.
+  assert.equal(lc.body.record.qr_generation_mode, undefined)
 
   const zc = await encoder.post('/api/zc', { doc_no: 'ZC-QRMODE-0001', registered_owner: 'QR Mode Owner' })
   assert.equal(zc.status, 201, zc.text)
-  assert.equal(zc.body.record.qr_generation_mode, 'on_complete')
+  assert.equal(zc.body.record.qr_generation_mode, undefined)
 
   const op = await encoder.post('/api/op', { doc_no: 'OP-QRMODE-0001', owner_name: 'QR Mode Permit Owner' })
   assert.equal(op.status, 201, op.text)
-  assert.equal(op.body.record.qr_generation_mode, 'on_complete')
+  assert.equal(op.body.record.qr_generation_mode, undefined)
 
   for (const [key, id, version] of [
     ['lc', lc.body.record.id, lc.body.record.version],
     ['zc', zc.body.record.id, zc.body.record.version],
     ['op', op.body.record.id, op.body.record.version],
   ]) {
-    const changed = await encoder.patch(`/api/${key}/${id}/merge`, {
+    for (const client of [encoder, monitoring]) {
+      const denied = await client.patch(`/api/${key}/${id}/merge`, {
+        version,
+        changes: { qr_generation_mode: { from: 'on_complete', to: 'during_draft' } },
+      })
+      assert.equal(denied.status, 403, `${key}: ${denied.text}`)
+      assert.equal(denied.body.code, 'za_field_forbidden')
+    }
+
+    const changed = await za.patch(`/api/${key}/${id}/merge`, {
       version,
       changes: { qr_generation_mode: { from: 'on_complete', to: 'during_draft' } },
     })
@@ -648,17 +780,17 @@ test('QR generation preference defaults, persists, and rejects invalid values', 
     assert.equal(changed.body.record.qr_generation_mode, 'during_draft')
     assert.deepEqual(changed.body.merged_fields, ['qr_generation_mode'])
 
-    const reread = await encoder.get(`/api/${key}/${id}`)
+    const reread = await za.get(`/api/${key}/${id}`)
     assert.equal(reread.status, 200, reread.text)
     assert.equal(reread.body.record.qr_generation_mode, 'during_draft')
 
-    // Another records user sees the same persisted preference.
+    // Other roles read the same record without the preference.
     const other = await monitoring.get(`/api/${key}/${id}`)
     assert.equal(other.status, 200, other.text)
-    assert.equal(other.body.record.qr_generation_mode, 'during_draft')
+    assert.equal(other.body.record.qr_generation_mode, undefined)
   }
 
-  const invalid = await encoder.put(`/api/lc/${lc.body.record.id}`, {
+  const invalid = await za.put(`/api/lc/${lc.body.record.id}`, {
     ...lcDraft({ doc_no: 'LC-QRMODE-0001' }),
     qr_generation_mode: 'sometimes',
     version: 2,
@@ -667,22 +799,29 @@ test('QR generation preference defaults, persists, and rejects invalid values', 
   assert.equal(invalid.body.fieldErrors.qr_generation_mode, 'Choose when the QR code is generated.')
 })
 
-test('A persisted draft gets a QR only when early generation is enabled', async () => {
+test('A persisted draft gets a QR only for ZA when early generation is enabled', async () => {
   const created = await encoder.post('/api/lc', lcDraft({ doc_no: 'LC-EARLY-0001' }))
   assert.equal(created.status, 201, created.text)
   const record = created.body.record
 
-  const blocked = await encoder.get(`/api/lc/${record.id}/qr`)
+  const blocked = await za.get(`/api/lc/${record.id}/qr`)
   assert.equal(blocked.status, 409, blocked.text)
   assert.equal(blocked.body.code, 'draft')
 
-  const enabled = await encoder.patch(`/api/lc/${record.id}/merge`, {
+  // QR access is ZA-only, for drafts and completed records alike.
+  for (const client of [encoder, monitoring]) {
+    const denied = await client.get(`/api/lc/${record.id}/qr`)
+    assert.equal(denied.status, 403, denied.text)
+    assert.equal(denied.body.code, 'forbidden')
+  }
+
+  const enabled = await za.patch(`/api/lc/${record.id}/merge`, {
     version: record.version,
     changes: { qr_generation_mode: { from: 'on_complete', to: 'during_draft' } },
   })
   assert.equal(enabled.status, 200, enabled.text)
 
-  const qr = await encoder.get(`/api/lc/${record.id}/qr`)
+  const qr = await za.get(`/api/lc/${record.id}/qr`)
   assert.equal(qr.status, 200, qr.text)
   assert.ok(qr.body.dataUrl.startsWith('data:image/png;base64,'))
   assert.equal(qr.body.draft, true)
@@ -690,9 +829,15 @@ test('A persisted draft gets a QR only when early generation is enabled', async 
   assert.match(qr.body.content, /DRAFT/)
   assert.ok(!qr.body.content.includes('LC-EARLY-0001'), 'Draft QR payload must not embed draft details.')
 
-  const detail = await encoder.get(`/api/lc/${record.id}`)
+  const detail = await za.get(`/api/lc/${record.id}`)
   assert.equal(detail.status, 200, detail.text)
   assert.ok(detail.body.qr?.dataUrl, 'A saved draft with early QR should preview its code.')
+
+  // Another role sees the record without any QR payload.
+  const hidden = await encoder.get(`/api/lc/${record.id}`)
+  assert.equal(hidden.status, 200, hidden.text)
+  assert.equal(hidden.body.qr, null)
+  assert.equal(hidden.body.record.qr_generation_mode, undefined)
 
   const adminQr = await admin.get(`/api/lc/${record.id}/qr`)
   assert.equal(adminQr.status, 403, adminQr.text)
@@ -707,79 +852,254 @@ test('A persisted draft gets a QR only when early generation is enabled', async 
   }
 
   // Changing the document number does not change the QR identity.
-  const changed = await encoder.patch(`/api/lc/${record.id}/merge`, {
+  const changed = await za.patch(`/api/lc/${record.id}/merge`, {
     version: detail.body.record.version,
     changes: { doc_no: { from: 'LC-EARLY-0001', to: 'LC-EARLY-0001-A' } },
   })
   assert.equal(changed.status, 200, changed.text)
-  const qrAfter = await encoder.get(`/api/lc/${record.id}/qr`)
+  const qrAfter = await za.get(`/api/lc/${record.id}/qr`)
   assert.equal(qrAfter.status, 200, qrAfter.text)
   assert.equal(qrAfter.body.content, qr.body.content)
 
   // OP and ZC expose the same early-QR behavior.
   const op = await encoder.post('/api/op', { doc_no: 'OP-EARLY-0001', owner_name: 'Early OP Owner' })
   assert.equal(op.status, 201, op.text)
-  const opEnabled = await encoder.patch(`/api/op/${op.body.record.id}/merge`, {
+  const opEnabled = await za.patch(`/api/op/${op.body.record.id}/merge`, {
     version: op.body.record.version,
     changes: { qr_generation_mode: { from: 'on_complete', to: 'during_draft' } },
   })
   assert.equal(opEnabled.status, 200, opEnabled.text)
-  const opQr = await encoder.get(`/api/op/${op.body.record.id}/qr`)
+  const opQr = await za.get(`/api/op/${op.body.record.id}/qr`)
   assert.equal(opQr.status, 200, opQr.text)
   assert.equal(opQr.body.content.split('\n')[0], `${baseUrl}/verify/op/${op.body.record.id}`)
 
   const zc = await encoder.post('/api/zc', { doc_no: 'ZC-EARLY-0001', registered_owner: 'Early ZC Owner' })
   assert.equal(zc.status, 201, zc.text)
-  const zcEnabled = await encoder.patch(`/api/zc/${zc.body.record.id}/merge`, {
+  const zcEnabled = await za.patch(`/api/zc/${zc.body.record.id}/merge`, {
     version: zc.body.record.version,
     changes: { qr_generation_mode: { from: 'on_complete', to: 'during_draft' } },
   })
   assert.equal(zcEnabled.status, 200, zcEnabled.text)
-  const zcQr = await encoder.get(`/api/zc/${zc.body.record.id}/qr`)
+  const zcQr = await za.get(`/api/zc/${zc.body.record.id}/qr`)
   assert.equal(zcQr.status, 200, zcQr.text)
   assert.equal(zcQr.body.content.split('\n')[0], `${baseUrl}/verify/zc/${zc.body.record.id}`)
 })
 
-test('Completing makes the record valid and reopening invalidates it, keeping the preference', async () => {
+test('An LC completes without a decision and verification waits for ZA', async () => {
   const created = await encoder.post('/api/lc', lcComplete({ doc_no: 'LC-LIFECYCLE-0001' }))
   assert.equal(created.status, 201, created.text)
   const draft = created.body.record
   assert.equal(draft.status, 'draft')
 
-  const enabled = await encoder.patch(`/api/lc/${draft.id}/merge`, {
-    version: draft.version,
-    changes: { qr_generation_mode: { from: 'on_complete', to: 'during_draft' } },
-  })
-  assert.equal(enabled.status, 200, enabled.text)
-
+  // Option A: Decision is not a completion requirement for any role.
   const completed = await encoder.post(`/api/lc/${draft.id}/complete`, {
     ...lcComplete({ doc_no: 'LC-LIFECYCLE-0001' }),
-    qr_generation_mode: 'during_draft',
-    version: enabled.body.record.version,
+    version: draft.version,
   })
   assert.equal(completed.status, 200, completed.text)
   assert.equal(completed.body.record.status, 'complete')
+
+  const pending = await new Client().get(`/api/verify/lc/${draft.id}`)
+  assert.equal(pending.status, 200, pending.text)
+  assert.equal(pending.body.valid, false)
+  assert.equal(pending.body.status, 'awaiting_decision')
+  assert.equal(pending.body.docNo, undefined, 'An undecided LC must not expose record details.')
+  assert.match(pending.body.message, /still being prepared/i)
+
+  const decided = await za.patch(`/api/lc/${draft.id}/merge`, {
+    version: completed.body.record.version,
+    changes: { decision: { from: null, to: 'Granted' } },
+  })
+  assert.equal(decided.status, 200, decided.text)
+  assert.equal(decided.body.record.decision, 'Granted')
 
   const valid = await new Client().get(`/api/verify/lc/${draft.id}`)
   assert.equal(valid.status, 200, valid.text)
   assert.equal(valid.body.valid, true)
   assert.equal(valid.body.docNo, 'LC-LIFECYCLE-0001')
   assert.equal(valid.body.owner, 'Draft Owner')
+  assert.equal(valid.body.status, 'Granted')
 
-  const reopened = await za.post(`/api/lc/${draft.id}/reopen`, { version: completed.body.record.version })
+  // Reopening keeps the ZA decision and invalidates verification again.
+  const reopened = await za.post(`/api/lc/${draft.id}/reopen`, { version: decided.body.record.version })
   assert.equal(reopened.status, 200, reopened.text)
   assert.equal(reopened.body.record.status, 'draft')
-  assert.equal(reopened.body.record.qr_generation_mode, 'during_draft')
+  assert.equal(reopened.body.record.decision, 'Granted')
 
   const invalid = await new Client().get(`/api/verify/lc/${draft.id}`)
   assert.equal(invalid.status, 200, invalid.text)
   assert.equal(invalid.body.valid, false)
   assert.equal(invalid.body.docNo, undefined)
+})
 
-  // The code remains a locator, not proof of validity.
-  const qr = await encoder.get(`/api/lc/${draft.id}/qr`)
-  assert.equal(qr.status, 200, qr.text)
-  assert.match(qr.body.content, /NOT A VALID DOCUMENT/)
+test('ZA fields are absent for other roles and a full PUT never wipes them', async () => {
+  const created = await encoder.post('/api/lc', lcDraft({ doc_no: 'LC-REDACT-0001' }))
+  assert.equal(created.status, 201, created.text)
+  const id = created.body.record.id
+
+  const set = await za.patch(`/api/lc/${id}/merge`, {
+    version: created.body.record.version,
+    changes: {
+      decision: { from: null, to: 'Granted' },
+      remarks: { from: null, to: 'ZA only remark' },
+      qr_generation_mode: { from: 'on_complete', to: 'during_draft' },
+    },
+  })
+  assert.equal(set.status, 200, set.text)
+
+  const hiddenFields = ['decision', 'remarks', 'qr_generation_mode']
+  for (const client of [encoder, monitoring]) {
+    const list = await client.get('/api/lc?q=LC-REDACT-0001')
+    assert.equal(list.status, 200, list.text)
+    for (const field of hiddenFields) {
+      assert.equal(list.body.rows[0][field], undefined, `List must omit ${field}.`)
+    }
+    const detail = await client.get(`/api/lc/${id}`)
+    assert.equal(detail.status, 200, detail.text)
+    for (const field of hiddenFields) {
+      assert.equal(detail.body.record[field], undefined, `Record must omit ${field}.`)
+    }
+    assert.equal(detail.body.qr, null)
+    const activity = await client.get(`/api/lc/${id}/activity`)
+    assert.equal(activity.status, 200, activity.text)
+    assert.ok(
+      !activity.body.activity.some((entry) => hiddenFields.includes(entry.field)),
+      'The activity timeline must not mention ZA-only fields.',
+    )
+  }
+
+  // A conflict probe on a ZA field is refused before any value is returned.
+  const probe = await encoder.patch(`/api/lc/${id}/merge`, {
+    version: set.body.record.version,
+    changes: { remarks: { from: 'guess', to: 'other' } },
+  })
+  assert.equal(probe.status, 403, probe.text)
+  assert.equal(probe.body.code, 'za_field_forbidden')
+  assert.equal(probe.body.conflicts, undefined)
+
+  // A non-ZA full PUT omits the keys; the stored values must survive.
+  const current = await za.get(`/api/lc/${id}`)
+  const put = await encoder.put(`/api/lc/${id}`, {
+    ...lcDraft({ doc_no: 'LC-REDACT-0001' }),
+    version: current.body.record.version,
+  })
+  assert.equal(put.status, 200, put.text)
+  for (const field of hiddenFields) assert.equal(put.body.record[field], undefined)
+
+  const after = await za.get(`/api/lc/${id}`)
+  assert.equal(after.body.record.decision, 'Granted')
+  assert.equal(after.body.record.remarks, 'ZA only remark')
+  assert.equal(after.body.record.qr_generation_mode, 'during_draft')
+
+  const merged = await monitoring.patch(`/api/lc/${id}/merge`, {
+    version: after.body.record.version,
+    changes: { lot_no: { from: null, to: 'LOT-REDACT' } },
+  })
+  assert.equal(merged.status, 200, merged.text)
+  assert.equal(merged.body.record.remarks, undefined)
+
+  const completed = await encoder.post(`/api/lc/${id}/complete`, {
+    ...lcComplete({ doc_no: 'LC-REDACT-0001' }),
+    version: merged.body.record.version,
+  })
+  assert.equal(completed.status, 200, completed.text)
+  assert.equal(completed.body.record.decision, undefined)
+
+  // OP and ZC use the same redaction for their ZA field.
+  const op = await encoder.post('/api/op', { doc_no: 'OP-REDACT-0001', owner_name: 'Redact OP' })
+  const zc = await encoder.post('/api/zc', { doc_no: 'ZC-REDACT-0001', registered_owner: 'Redact ZC' })
+  for (const [key, record, field] of [
+    ['op', op.body.record, 'za_comment'],
+    ['zc', zc.body.record, 'remarks'],
+  ]) {
+    const saved = await za.patch(`/api/${key}/${record.id}/merge`, {
+      version: record.version,
+      changes: { [field]: { from: null, to: 'ZA note' } },
+    })
+    assert.equal(saved.status, 200, saved.text)
+    const hidden = await monitoring.get(`/api/${key}/${record.id}`)
+    assert.equal(hidden.body.record[field], undefined)
+    assert.equal(hidden.body.record.qr_generation_mode, undefined)
+    const zaView = await za.get(`/api/${key}/${record.id}`)
+    assert.equal(zaView.body.record[field], 'ZA note')
+  }
+})
+
+test('Decision filters, sorting, export columns and dashboard figures are ZA-only', async () => {
+  const undecided = await encoder.post('/api/lc', {
+    ...lcComplete({ doc_no: 'LC-AWAIT-0001', owner_name: 'Awaiting Owner' }),
+    status: 'complete',
+  })
+  assert.equal(undecided.status, 201, undecided.text)
+  const decided = await encoder.post('/api/lc', {
+    ...lcComplete({ doc_no: 'LC-AWAIT-0002', owner_name: 'Decided Owner' }),
+    status: 'complete',
+  })
+  assert.equal(decided.status, 201, decided.text)
+  const decidedSet = await za.patch(`/api/lc/${decided.body.record.id}/merge`, {
+    version: decided.body.record.version,
+    changes: { decision: { from: null, to: 'Denied' } },
+  })
+  assert.equal(decidedSet.status, 200, decidedSet.text)
+
+  const zaAwaiting = await za.get('/api/lc?awaitingDecision=1&q=LC-AWAIT')
+  assert.equal(zaAwaiting.status, 200, zaAwaiting.text)
+  assert.deepEqual(
+    zaAwaiting.body.rows.map((row) => row.doc_no),
+    ['LC-AWAIT-0001'],
+  )
+  assert.ok(zaAwaiting.body.summary.awaitingDecision >= 1)
+
+  for (const client of [encoder, monitoring]) {
+    const deniedFilter = await client.get('/api/lc?awaitingDecision=1')
+    assert.equal(deniedFilter.status, 403, deniedFilter.text)
+    const deniedSort = await client.get('/api/lc?sort=decision')
+    assert.equal(deniedSort.status, 403, deniedSort.text)
+    const ignoredFilter = await client.get('/api/lc?q=LC-AWAIT&decision=Denied')
+    assert.equal(ignoredFilter.status, 200, ignoredFilter.text)
+    assert.equal(ignoredFilter.body.total, 2, 'A decision filter must be ignored, not applied.')
+    assert.equal(ignoredFilter.body.summary.granted, undefined)
+    assert.equal(ignoredFilter.body.summary.awaitingDecision, undefined)
+  }
+
+  // Export: Monitoring never gets the ZA columns, with or without drafts.
+  const monitoringExport = await monitoring.get('/api/lc/export?format=csv&q=LC-AWAIT')
+  assert.equal(monitoringExport.status, 200, monitoringExport.text)
+  const monitoringHeader = monitoringExport.text.split('\r\n')[0]
+  assert.ok(!monitoringHeader.includes(',Decision,'), monitoringHeader)
+  assert.ok(!monitoringHeader.includes(',Remarks (Zoning Admin / OR use only)'), monitoringHeader)
+  const monitoringDrafts = await monitoring.get('/api/lc/export?format=csv&q=LC-AWAIT&includeDrafts=1')
+  assert.equal(monitoringDrafts.status, 200, monitoringDrafts.text)
+  assert.ok(!monitoringDrafts.text.split('\r\n')[0].includes(',Decision,'))
+
+  const zaExport = await za.get('/api/lc/export?format=csv&q=LC-AWAIT')
+  assert.equal(zaExport.status, 200, zaExport.text)
+  const zaHeader = zaExport.text.split('\r\n')[0]
+  assert.ok(zaHeader.includes(',Decision,'), zaHeader)
+  assert.ok(zaHeader.includes(',Remarks (Zoning Admin / OR use only)'), zaHeader)
+
+  // Dashboard: Granted/Denied and awaitingDecision are ZA-only.
+  const encoderDashboard = await encoder.get('/api/dashboard')
+  assert.equal(encoderDashboard.status, 200, encoderDashboard.text)
+  assert.equal(encoderDashboard.body.decisions, undefined)
+  const zaDashboard = await za.get('/api/dashboard')
+  assert.equal(zaDashboard.status, 200, zaDashboard.text)
+  assert.ok(zaDashboard.body.decisions)
+  assert.ok(zaDashboard.body.decisions.denied >= 1)
+  assert.ok(zaDashboard.body.decisions.awaitingDecision >= 1)
+})
+
+test('Monitoring export omits the OP and ZC ZA columns', async () => {
+  const opExport = await monitoring.get('/api/op/export?format=csv&includeDrafts=1')
+  assert.equal(opExport.status, 200, opExport.text)
+  assert.ok(!opExport.text.split('\r\n')[0].includes(',ZA Comment'))
+
+  const zcExport = await monitoring.get('/api/zc/export?format=csv&includeDrafts=1')
+  assert.equal(zcExport.status, 200, zcExport.text)
+  assert.ok(!zcExport.text.split('\r\n')[0].includes(',Remarks (Zoning Administrator use only)'))
+
+  const zaOpExport = await za.get('/api/op/export?format=csv')
+  assert.ok(zaOpExport.text.split('\r\n')[0].includes(',ZA Comment'))
 })
 
 test('Encoders cannot export or import; Monitoring can export but not import', async () => {

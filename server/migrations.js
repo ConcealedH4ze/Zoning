@@ -4,7 +4,7 @@ import { config } from './config.js'
 import { snapshotTo, timestampForFile } from './snapshot.js'
 import { createBaseline, tableExists } from './schema.js'
 
-export const LATEST_VERSION = 4
+export const LATEST_VERSION = 5
 
 function queryVersion(db) {
   const row = db.prepare('SELECT COALESCE(MAX(version), 0) AS version FROM schema_version').get()
@@ -248,6 +248,19 @@ const migrateQrPreference = {
   },
 }
 
+const migrateItAdmin = {
+  version: 5,
+  name: 'IT administrator role',
+  up(db) {
+    db.prepare(
+      "INSERT INTO roles (slug, label, sort_order) VALUES ('it_admin', 'IT Administrator', 2) ON CONFLICT(slug) DO UPDATE SET label = excluded.label, sort_order = excluded.sort_order",
+    ).run()
+    db.prepare("UPDATE roles SET sort_order = 3 WHERE slug = 'za'").run()
+    db.prepare("UPDATE roles SET sort_order = 4 WHERE slug = 'encoder'").run()
+    db.prepare("UPDATE roles SET sort_order = 5 WHERE slug = 'monitoring'").run()
+  },
+}
+
 const migrations = [
   {
     version: 1,
@@ -259,6 +272,7 @@ const migrations = [
   migrateUsers,
   migrateDrafts,
   migrateQrPreference,
+  migrateItAdmin,
 ]
 
 function backupBeforeMigration(db, fromVersion) {

@@ -155,10 +155,10 @@ export default function ImportDialog({ open, onClose, moduleKey, module, onDone 
               <span className="mb-3 grid h-11 w-11 place-items-center rounded-full bg-[var(--surface)] text-[var(--accent)] shadow-[var(--shadow-sm)]">
                 {busy ? <Spinner size={18} /> : <FileSpreadsheet size={20} strokeWidth={1.7} />}
               </span>
-              <span className="text-[13px] font-medium text-[var(--ink)]">
+              <span className="text-[14px] font-medium text-[var(--ink)]">
                 {busy ? 'Reading the file…' : 'Choose an Excel file'}
               </span>
-              <span className="mt-1 text-[11.5px] text-[var(--ink-3)]">.xlsx or .xlsm · up to 15 MB</span>
+              <span className="mt-1 text-[12.5px] text-[var(--ink-3)]">.xlsx or .xlsm · up to 15 MB</span>
               <input
                 ref={inputRef}
                 type="file"
@@ -167,7 +167,7 @@ export default function ImportDialog({ open, onClose, moduleKey, module, onDone 
                 onChange={(event) => readFile(event.target.files?.[0])}
               />
             </label>
-            <ul className="space-y-1.5 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+            <ul className="space-y-1.5 text-[12.5px] leading-relaxed text-[var(--ink-3)]">
               <li>· The header row is detected automatically; you can map each column in the next step.</li>
               <li>· Unknown barangays are added automatically; zoning classifications must already exist in Settings.</li>
               <li>· A document number that already exists is skipped, never overwritten.</li>
@@ -187,7 +187,7 @@ export default function ImportDialog({ open, onClose, moduleKey, module, onDone 
 
             {preview.sheets.length > 1 ? (
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[11.5px] text-[var(--ink-3)]">Sheet</span>
+                <span className="text-[12.5px] text-[var(--ink-3)]">Sheet</span>
                 <select
                   className="input input-sm w-auto min-w-[160px]"
                   value={preview.sheet}
@@ -207,13 +207,13 @@ export default function ImportDialog({ open, onClose, moduleKey, module, onDone 
             <div>
               <div className="mb-2 flex items-end justify-between gap-3">
                 <div>
-                  <p className="text-[12px] font-semibold text-[var(--ink)]">Column mapping</p>
-                  <p className="text-[11px] text-[var(--ink-3)]">
+                  <p className="text-[13px] font-semibold text-[var(--ink)]">Column mapping</p>
+                  <p className="text-[12px] text-[var(--ink-3)]">
                     Header row {preview.headerRow}. Unmapped fields stay blank.
                   </p>
                 </div>
                 {missingRequired.length ? (
-                  <span className="text-[11px] font-medium text-[var(--danger)]">
+                  <span className="text-[12px] font-medium text-[var(--danger)]">
                     {missingRequired.length} required column{missingRequired.length === 1 ? '' : 's'} missing
                   </span>
                 ) : null}
@@ -221,12 +221,12 @@ export default function ImportDialog({ open, onClose, moduleKey, module, onDone 
               <div className="grid gap-2 sm:grid-cols-2">
                 {fields.map((field) => (
                   <label key={field.key} className="flex items-center gap-2 rounded-md border border-[var(--border)] px-2.5 py-1.5">
-                    <span className="min-w-0 flex-1 truncate text-[11.5px] text-[var(--ink-2)]" title={field.label}>
+                    <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--ink-2)]" title={field.label}>
                       {field.label}
                       {field.required ? <span className="ml-0.5 text-[var(--accent)]">*</span> : null}
                     </span>
                     <select
-                      className="h-8 w-[142px] shrink-0 rounded-md border border-[var(--border)] bg-[var(--surface)] px-1 text-[11.5px]"
+                      className="h-8 w-[142px] shrink-0 rounded-md border border-[var(--border)] bg-[var(--surface)] px-1 text-[12.5px]"
                       value={mapping[field.key] ?? ''}
                       onChange={(event) => {
                         const value = event.target.value
@@ -255,9 +255,9 @@ export default function ImportDialog({ open, onClose, moduleKey, module, onDone 
             </div>
 
             <div>
-              <p className="mb-2 text-[12px] font-semibold text-[var(--ink)]">Preview · first rows</p>
+              <p className="mb-2 text-[13px] font-semibold text-[var(--ink)]">Preview · first rows</p>
               <div className="max-h-[220px] overflow-auto rounded-lg border border-[var(--border)]">
-                <table className="min-w-full text-[11px]">
+                <table className="min-w-full text-[12px]">
                   <thead className="sticky top-0 bg-[var(--surface-2)]">
                     <tr>
                       {preview.headers.map((header, index) => (
@@ -281,7 +281,7 @@ export default function ImportDialog({ open, onClose, moduleKey, module, onDone 
                 </table>
               </div>
               {preview.truncated ? (
-                <p className="mt-1.5 text-[11px] text-[var(--warn)]">Only the first 5,000 rows will be imported.</p>
+                <p className="mt-1.5 text-[12px] text-[var(--warn)]">Only the first 5,000 rows will be imported.</p>
               ) : null}
             </div>
           </>
@@ -291,21 +291,21 @@ export default function ImportDialog({ open, onClose, moduleKey, module, onDone 
           <>
             <div className="grid grid-cols-3 gap-2">
               <div className="rounded-lg border border-[var(--ok-border)] bg-[var(--ok-soft)] p-3">
-                <p className="text-[10.5px] font-medium uppercase tracking-wide text-[var(--ok)]">Imported</p>
-                <p className="mt-1 text-[22px] font-semibold tabular-nums text-[var(--ok)]">{result.imported}</p>
+                <p className="text-[11.5px] font-medium uppercase tracking-wide text-[var(--ok)]">Imported</p>
+                <p className="mt-1 text-[23px] font-semibold tabular-nums text-[var(--ok)]">{result.imported}</p>
               </div>
               <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3">
-                <p className="text-[10.5px] font-medium uppercase tracking-wide text-[var(--ink-3)]">Duplicates</p>
-                <p className="mt-1 text-[22px] font-semibold tabular-nums text-[var(--ink)]">{result.duplicates}</p>
+                <p className="text-[11.5px] font-medium uppercase tracking-wide text-[var(--ink-3)]">Duplicates</p>
+                <p className="mt-1 text-[23px] font-semibold tabular-nums text-[var(--ink)]">{result.duplicates}</p>
               </div>
               <div className="rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] p-3">
-                <p className="text-[10.5px] font-medium uppercase tracking-wide text-[var(--warn)]">Needs attention</p>
-                <p className="mt-1 text-[22px] font-semibold tabular-nums text-[var(--warn)]">{result.errorCount}</p>
+                <p className="text-[11.5px] font-medium uppercase tracking-wide text-[var(--warn)]">Needs attention</p>
+                <p className="mt-1 text-[23px] font-semibold tabular-nums text-[var(--warn)]">{result.errorCount}</p>
               </div>
             </div>
 
             {result.imported > 0 ? (
-              <div className="flex items-start gap-2 text-[12px] text-[var(--ink-2)]">
+              <div className="flex items-start gap-2 text-[13px] text-[var(--ink-2)]">
                 <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-[var(--ok)]" />
                 The imported records are now in the registry and have QR codes.
                 {result.drafts > 0 ? ` ${result.drafts} row${result.drafts === 1 ? ' is' : 's are'} saved as draft.` : ''}
@@ -317,10 +317,10 @@ export default function ImportDialog({ open, onClose, moduleKey, module, onDone 
 
             {result.errors.length ? (
               <div>
-                <p className="mb-2 flex items-center gap-1.5 text-[12px] font-semibold text-[var(--ink)]">
+                <p className="mb-2 flex items-center gap-1.5 text-[13px] font-semibold text-[var(--ink)]">
                   <AlertTriangle size={14} className="text-[var(--warn)]" /> Rows left out
                 </p>
-                <ul className="max-h-[220px] space-y-1.5 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3 text-[11.5px]">
+                <ul className="max-h-[220px] space-y-1.5 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3 text-[12.5px]">
                   {result.errors.map((item, index) => (
                     <li key={index} className="flex gap-2">
                       <span className="shrink-0 font-medium text-[var(--ink-2)]">Row {item.row}</span>

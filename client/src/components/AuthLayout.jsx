@@ -9,17 +9,17 @@ export default function AuthLayout({ title, description, children, footer }) {
           <div className="mb-6 flex items-center gap-3">
             <BrandMark size={36} />
             <div className="leading-tight">
-              <p className="text-[15px] font-semibold tracking-[-0.015em] text-[var(--ink)]">LGU Laoag</p>
-              <p className="text-[11px] font-medium text-[var(--ink-3)]">Zoning Encoding System</p>
+              <p className="text-[16px] font-semibold tracking-[-0.015em] text-[var(--ink)]">OCPDC Zoning</p>
+              <p className="text-[12px] font-medium text-[var(--ink-3)]">City of Laoag</p>
             </div>
           </div>
           <div className="card p-6 shadow-[var(--shadow-sm)] md:p-7">
-            <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--ink)]">{title}</h1>
-            {description ? <p className="mt-1 text-[12.5px] leading-relaxed text-[var(--ink-2)]">{description}</p> : null}
+            <h1 className="text-[21px] font-semibold tracking-[-0.02em] text-[var(--ink)]">{title}</h1>
+            {description ? <p className="mt-1 text-[13.5px] leading-relaxed text-[var(--ink-2)]">{description}</p> : null}
             {children}
           </div>
           {footer}
-          <p className="mt-6 text-center text-[10.5px] leading-relaxed text-[var(--ink-3)]">
+          <p className="mt-6 text-center text-[11.5px] leading-relaxed text-[var(--ink-3)]">
             Laoag City, Ilocos Norte
             <br />
             For use on the LGU Laoag local network

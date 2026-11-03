@@ -14,17 +14,27 @@ export const verifyPassword = (password, hash) => bcrypt.compare(password, hash)
 
 export function permissionsFor(role) {
   const recordRole = role === 'encoder' || role === 'monitoring' || role === 'za'
+  const administrator = role === 'admin'
+  // IT runs accounts, the audit log, backups and role changes, but zoning
+  // classifications stay with the Administrator.
+  const itAdministrator = role === 'it_admin'
+  const systemAdministrator = administrator || itAdministrator
   return {
     canViewRecords: recordRole,
     canEditRecords: recordRole,
     canCompleteRecords: recordRole,
     canReopen: role === 'za',
     canEditZaFields: role === 'za',
+    // Non-ZA roles must not see Decision, Remarks or any QR controls at all.
+    canViewZaFields: role === 'za',
+    canGenerateQr: role === 'za',
     canViewZaHistory: role === 'za',
-    canViewAdminAudit: role === 'admin' || role === 'za',
-    canManageUsers: role === 'admin',
-    canManageClassifications: role === 'admin',
-    canManageBackups: role === 'admin',
+    canViewAdminAudit: systemAdministrator || role === 'za',
+    canManageUsers: systemAdministrator,
+    canAssignRoles: administrator || itAdministrator,
+    canManageClassifications: administrator || role === 'za',
+    canManageBackups: systemAdministrator,
+    canAccessSettings: systemAdministrator || role === 'za',
     canExport: role === 'monitoring' || role === 'za',
     canImport: role === 'za',
   }

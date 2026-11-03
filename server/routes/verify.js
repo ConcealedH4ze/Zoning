@@ -17,12 +17,15 @@ router.get(
     const id = parseId(req.params.id)
     const record = getRecord(mod.key, id)
     if (!record) throw new HttpError(404, 'This document is not in the records.', { code: 'not_found' })
-    if (record.status === 'draft') {
+    // A draft is not valid. A complete LC without a decision is not valid yet
+    // either: verification reflects the ZA decision, not just completion.
+    const awaitingDecision = mod.key === 'lc' && !record.decision
+    if (record.status === 'draft' || awaitingDecision) {
       res.json({
         module: mod.key,
         moduleLabel: mod.label,
         valid: false,
-        status: 'draft',
+        status: record.status === 'draft' ? 'draft' : 'awaiting_decision',
         message:
           'This record is still being prepared. It is not an official or valid document yet.',
         checkedAt: new Date().toISOString(),

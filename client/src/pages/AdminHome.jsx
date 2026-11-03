@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { DatabaseBackup, KeyRound, ShieldCheck, UserCheck, Users } from 'lucide-react'
 import { api } from '../lib/api.js'
+import { useAuth } from '../lib/auth.jsx'
 import { formatDateTime } from '../lib/format.js'
 import { Alert, Badge, Button, PageHeader, SectionCard, SkeletonBlock } from '../components/ui.jsx'
 
@@ -9,15 +10,15 @@ function Stat({ label, value, hint, icon: Icon, to, accent = false }) {
   const content = (
     <>
       <div className="flex items-start justify-between gap-3">
-        <span className="text-[11.5px] font-medium text-[var(--ink-2)]">{label}</span>
+        <span className="text-[12.5px] font-medium text-[var(--ink-2)]">{label}</span>
         <span className="grid h-7 w-7 place-items-center rounded-md bg-[var(--surface-2)] text-[var(--ink-3)]">
           <Icon size={15} strokeWidth={1.8} />
         </span>
       </div>
-      <p className="mt-3 text-[26px] font-semibold leading-none tracking-[-0.03em] tabular-nums text-[var(--ink)]">
+      <p className="mt-3 text-[27px] font-semibold leading-none tracking-[-0.03em] tabular-nums text-[var(--ink)]">
         {value}
       </p>
-      <p className="mt-2 text-[11px] text-[var(--ink-3)]">{hint}</p>
+      <p className="mt-2 text-[12px] text-[var(--ink-3)]">{hint}</p>
     </>
   )
   const className = `card p-4 ${accent ? 'bg-[var(--accent-soft)]' : ''}`
@@ -31,6 +32,7 @@ function Stat({ label, value, hint, icon: Icon, to, accent = false }) {
 }
 
 export default function AdminHome() {
+  const { permissions } = useAuth()
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
@@ -95,7 +97,7 @@ export default function AdminHome() {
             </Link>
           }
         >
-          No one can sign in until you approve the account and assign a role.
+          No one can sign in until you approve the account with the role they requested.
         </Alert>
       ) : null}
 
@@ -119,16 +121,18 @@ export default function AdminHome() {
             to="/settings"
             accent
           />
-          <Stat label="Application version" value={`v${data.version}`} hint="LGU Laoag Zoning Encoding System" icon={ShieldCheck} />
+          <Stat label="Application version" value={`v${data.version}`} hint="OCPDC Zoning" icon={ShieldCheck} />
         </div>
       ) : null}
 
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <SectionCard title="Admin scope" description="What this account can and cannot do">
-          <div className="space-y-3 text-[12.5px] leading-relaxed text-[var(--ink-2)]">
+          <div className="space-y-3 text-[13.5px] leading-relaxed text-[var(--ink-2)]">
             <p className="flex items-start gap-2">
               <ShieldCheck size={15} className="mt-0.5 shrink-0 text-[var(--ok)]" />
-              Approve accounts, assign roles, disable users, reset passwords, manage backups and lookup lists.
+              {permissions?.canManageClassifications
+                ? 'Approve accounts, assign roles, disable users, reset passwords, manage backups and zoning classifications.'
+                : 'Approve accounts, disable users, reset passwords and manage database backups. Roles are chosen by employees at registration.'}
             </p>
             <p className="flex items-start gap-2">
               <KeyRound size={15} className="mt-0.5 shrink-0 text-[var(--warn)]" />
@@ -146,8 +150,8 @@ export default function AdminHome() {
 
         {data ? (
           <SectionCard title="Backup folder" description="Automatic daily backups are written here">
-            <p className="break-all font-mono text-[11.5px] text-[var(--ink-2)]">{data.backupFolder}</p>
-            <p className="mt-3 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+            <p className="break-all font-mono text-[12.5px] text-[var(--ink-2)]">{data.backupFolder}</p>
+            <p className="mt-3 text-[12.5px] leading-relaxed text-[var(--ink-3)]">
               Last daily backup: {data.lastDailyBackup || 'none yet'}. Keep this folder on a second drive and test a
               restore before relying on it.
             </p>

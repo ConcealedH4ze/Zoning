@@ -5,7 +5,7 @@ import { destroyUserSessions, hashPassword, publicUser, requireAuth, requireRole
 import { HttpError, nowIso, parseId, wrap } from '../util.js'
 
 const router = express.Router()
-router.use(requireAuth, requireRole('admin'))
+router.use(requireAuth, requireRole('admin', 'it_admin'))
 
 const userSelect = `SELECT u.*, r.label AS role_label, ru.name AS password_reset_by_name
   FROM users u LEFT JOIN roles r ON r.slug = u.role
@@ -51,16 +51,14 @@ router.post(
   wrap(async (req, res) => {
     const id = parseId(req.params.id)
     const target = loadUser(id)
-    const role = validRole(String(req.body?.role || 'encoder'))
-    if (id === req.user.id && role !== target.role) {
-      throw new HttpError(409, 'You cannot change your own role or status.', { code: 'self_change' })
+    if (id === req.user.id) {
+      throw new HttpError(409, 'You cannot approve your own account.', { code: 'self_change' })
     }
-    if (role !== target.role) assertOtherAdminRemains(target)
+    // The employee chose the role at registration; approval only activates the account.
     const now = nowIso()
-    const previousRole = target.role
     db.prepare(
-      "UPDATE users SET status = 'active', role = ?, approved_at = COALESCE(approved_at, ?), approved_by = ?, updated_at = ? WHERE id = ?",
-    ).run(role, now, req.user.id, now, id)
+      "UPDATE users SET status = 'active', approved_at = COALESCE(approved_at, ?), approved_by = ?, updated_at = ? WHERE id = ?",
+    ).run(now, req.user.id, now, id)
     recordAudit({
       entityType: 'user',
       entityId: id,
@@ -70,17 +68,6 @@ router.post(
       newValue: 'active',
       userId: req.user.id,
     })
-    if (previousRole !== role) {
-      recordAudit({
-        entityType: 'user',
-        entityId: id,
-        action: 'role_change',
-        field: 'role',
-        oldValue: previousRole,
-        newValue: role,
-        userId: req.user.id,
-      })
-    }
     res.json({ user: publicUser(loadUser(id)) })
   }),
 )
@@ -96,6 +83,11 @@ router.patch(
     const updates = []
     const values = []
     if (req.body?.role !== undefined) {
+      if (!req.user.permissions?.canAssignRoles) {
+        throw new HttpError(403, 'Only an Administrator or IT Administrator can assign roles.', {
+          code: 'forbidden',
+        })
+      }
       const role = validRole(String(req.body.role))
       if (role !== target.role) {
         assertOtherAdminRemains(target)

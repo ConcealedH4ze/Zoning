@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ArrowLeft, Printer } from 'lucide-react'
 import { api } from '../lib/api.js'
+import { useAuth } from '../lib/auth.jsx'
 import { MODULES } from '../modules.js'
 import { formatDate } from '../lib/format.js'
 import { BrandMark } from '../components/Shell.jsx'
@@ -10,11 +11,14 @@ import { Button, Spinner } from '../components/ui.jsx'
 export default function PrintLabel() {
   const { module: moduleKey, id } = useParams()
   const config = MODULES[moduleKey]
+  const { permissions } = useAuth()
+  const canGenerateQr = Boolean(permissions?.canGenerateQr)
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
 
   useEffect(() => {
     let alive = true
+    if (!canGenerateQr) return undefined
     api
       .get(`/${moduleKey}/${id}`)
       .then((result) => {
@@ -26,14 +30,30 @@ export default function PrintLabel() {
     return () => {
       alive = false
     }
-  }, [moduleKey, id])
+  }, [moduleKey, id, canGenerateQr])
+
+  if (!canGenerateQr) {
+    return (
+      <div className="grid min-h-screen place-items-center bg-[var(--bg)] px-4">
+        <div className="card max-w-sm p-6 text-center">
+          <p className="text-[15px] font-semibold">Label unavailable</p>
+          <p className="mt-1 text-[13px] leading-relaxed text-[var(--ink-3)]">
+            QR codes and printed labels are handled by the Zoning Administrator.
+          </p>
+          <Link to={`/${moduleKey}`} className="btn btn-secondary btn-sm mt-4">
+            Back to the registry
+          </Link>
+        </div>
+      </div>
+    )
+  }
 
   if (error) {
     return (
       <div className="grid min-h-screen place-items-center bg-[var(--bg)] px-4">
         <div className="card max-w-sm p-6 text-center">
-          <p className="text-[14px] font-semibold">Label unavailable</p>
-          <p className="mt-1 text-[12px] text-[var(--ink-3)]">{error}</p>
+          <p className="text-[15px] font-semibold">Label unavailable</p>
+          <p className="mt-1 text-[13px] text-[var(--ink-3)]">{error}</p>
           <Link to={`/${moduleKey}`} className="btn btn-secondary btn-sm mt-4">
             Back to the registry
           </Link>
@@ -59,8 +79,8 @@ export default function PrintLabel() {
     return (
       <div className="grid min-h-screen place-items-center bg-[var(--bg)] px-4">
         <div className="card max-w-sm p-6 text-center">
-          <p className="text-[14px] font-semibold">Label unavailable</p>
-          <p className="mt-1 text-[12px] leading-relaxed text-[var(--ink-3)]">
+          <p className="text-[15px] font-semibold">Label unavailable</p>
+          <p className="mt-1 text-[13px] leading-relaxed text-[var(--ink-3)]">
             This record is still a draft. Mark it complete to generate the QR code and print a label, or choose{' '}
             <span className="font-medium">During drafting</span> in the form to print an early draft label.
           </p>
@@ -81,7 +101,7 @@ export default function PrintLabel() {
       <div className="no-print mx-auto mb-6 flex max-w-[520px] flex-wrap items-center justify-between gap-2">
         <Link
           to={`/${moduleKey}/${id}`}
-          className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
+          className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--ink-2)] hover:text-[var(--ink)]"
         >
           <ArrowLeft size={14} /> Back to record
         </Link>
@@ -91,7 +111,7 @@ export default function PrintLabel() {
       </div>
 
       {isDraft ? (
-        <div className="no-print mx-auto mb-3 max-w-[430px] rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-2 text-center text-[11.5px] leading-relaxed text-[var(--danger)]">
+        <div className="no-print mx-auto mb-3 max-w-[430px] rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-2 text-center text-[12.5px] leading-relaxed text-[var(--danger)]">
           This label is for a record that is still being prepared. It is not proof of a valid or approved document.
         </div>
       ) : null}
@@ -103,8 +123,8 @@ export default function PrintLabel() {
           <div className="relative flex items-center gap-2">
             <BrandMark size={24} />
             <div className="leading-tight">
-              <p style={{ fontSize: '9pt', fontWeight: 600 }}>LGU Laoag</p>
-              <p style={{ fontSize: '6.5pt', color: '#666' }}>Zoning Encoding System</p>
+              <p style={{ fontSize: '9pt', fontWeight: 600 }}>OCPDC Zoning</p>
+              <p style={{ fontSize: '6.5pt', color: '#666' }}>City of Laoag</p>
             </div>
             {isDraft ? (
               <span
@@ -170,7 +190,7 @@ export default function PrintLabel() {
         </div>
       </div>
 
-      <p className="no-print mx-auto mt-5 max-w-[420px] text-center text-[11px] leading-relaxed text-[var(--ink-3)]">
+      <p className="no-print mx-auto mt-5 max-w-[420px] text-center text-[12px] leading-relaxed text-[var(--ink-3)]">
         The card is 90 × 55 mm. Print at 100% on A4 or a label sheet, then cut along the border.
       </p>
     </div>

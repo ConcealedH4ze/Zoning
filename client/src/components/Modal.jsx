@@ -18,7 +18,11 @@ export function Modal({ open, onClose, title, description, children, footer, wid
     document.addEventListener('keydown', onKey)
     const overflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
-    const timer = setTimeout(() => panelRef.current?.focus(), 20)
+    // Keep focus on a field that already claimed it (for example an autoFocus input).
+    const timer = setTimeout(() => {
+      const panel = panelRef.current
+      if (panel && !panel.contains(document.activeElement)) panel.focus()
+    }, 20)
     return () => {
       document.removeEventListener('keydown', onKey)
       document.body.style.overflow = overflow
@@ -33,7 +37,9 @@ export function Modal({ open, onClose, title, description, children, footer, wid
     <div
       className="fixed inset-0 z-50 overflow-y-auto bg-[rgba(20,19,16,0.42)] p-4 sm:p-6"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) closeRef.current?.()
+        // Dismiss whenever the press starts outside the panel, not only in the
+        // padding around it: the panel and its contents are the only safe area.
+        if (!panelRef.current?.contains(event.target)) closeRef.current?.()
       }}
     >
       <div className="flex min-h-full items-start justify-center sm:items-center">
@@ -47,8 +53,8 @@ export function Modal({ open, onClose, title, description, children, footer, wid
         >
           <div className="flex items-start justify-between gap-4 border-b border-[var(--border)] px-5 py-4">
             <div className="min-w-0">
-              <h2 className="text-[15px] font-semibold tracking-[-0.01em]">{title}</h2>
-              {description ? <p className="mt-1 text-[12.5px] leading-relaxed text-[var(--ink-3)]">{description}</p> : null}
+              <h2 className="text-[16px] font-semibold tracking-[-0.01em]">{title}</h2>
+              {description ? <p className="mt-1 text-[13.5px] leading-relaxed text-[var(--ink-3)]">{description}</p> : null}
             </div>
             <button type="button" className="icon-btn -mr-2 -mt-1 shrink-0" onClick={onClose} aria-label="Close dialog">
               <X size={16} />
@@ -106,7 +112,7 @@ export function ConfirmDialog({
         >
           <AlertTriangle size={17} />
         </div>
-        <div className="text-[13px] leading-relaxed text-[var(--ink-2)]">
+        <div className="text-[14px] leading-relaxed text-[var(--ink-2)]">
           {children || 'The record is removed from the list but kept in the audit trail. This cannot be undone from the app.'}
         </div>
       </div>

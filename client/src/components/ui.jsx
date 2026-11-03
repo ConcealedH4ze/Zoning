@@ -67,7 +67,7 @@ export function Badge({ tone = 'neutral', children, className = '' }) {
   return <span className={cx('badge', `badge-${tone}`, className)}>{children}</span>
 }
 
-export function StatusBadge({ status }) {
+export function StatusBadge({ status, label }) {
   if (status === 'Granted') return <Badge tone="granted">Granted</Badge>
   if (status === 'Denied') return <Badge tone="denied">Denied</Badge>
   if (status === 'Pending') return <Badge tone="warn">Pending</Badge>
@@ -75,7 +75,7 @@ export function StatusBadge({ status }) {
   if (status === 'Active') return <Badge tone="granted">Active</Badge>
   if (status === 'Issued') return <Badge tone="granted">Issued</Badge>
   if (status === 'Draft' || status === 'draft') return <Badge tone="warn">Draft</Badge>
-  if (status === 'Complete' || status === 'complete') return <Badge tone="granted">Complete</Badge>
+  if (status === 'Complete' || status === 'complete') return <Badge tone="granted">{label || 'Complete'}</Badge>
   return <Badge tone="neutral">{status}</Badge>
 }
 
@@ -84,12 +84,12 @@ export function PageHeader({ eyebrow, title, description, actions }) {
     <div className="page-in mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
       <div className="min-w-0">
         {eyebrow ? (
-          <p className="mb-1 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-3)]">{eyebrow}</p>
+          <p className="mb-1 text-[11.5px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-3)]">{eyebrow}</p>
         ) : null}
-        <h1 className="text-[23px] font-semibold leading-tight tracking-[-0.02em] text-[var(--ink)] md:text-[25px]">
+        <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.02em] text-[var(--ink)] md:text-[26px]">
           {title}
         </h1>
-        {description ? <p className="mt-1.5 max-w-[62ch] text-[13px] text-[var(--ink-2)]">{description}</p> : null}
+        {description ? <p className="mt-1.5 max-w-[62ch] text-[14px] text-[var(--ink-2)]">{description}</p> : null}
       </div>
       {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
     </div>
@@ -102,8 +102,8 @@ export function SectionCard({ title, description, actions, children, className =
       {title ? (
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-4 py-3 md:px-5">
           <div>
-            <h2 className="text-[13px] font-semibold tracking-[-0.005em] text-[var(--ink)]">{title}</h2>
-            {description ? <p className="mt-0.5 text-[12px] text-[var(--ink-3)]">{description}</p> : null}
+            <h2 className="text-[14px] font-semibold tracking-[-0.005em] text-[var(--ink)]">{title}</h2>
+            {description ? <p className="mt-0.5 text-[13px] text-[var(--ink-3)]">{description}</p> : null}
           </div>
           {actions ? <div className="flex items-center gap-2">{actions}</div> : null}
         </header>
@@ -124,7 +124,7 @@ export function Alert({ tone = 'warn', title, children, action, className = '' }
           ? 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--ink-2)]'
           : 'border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]'
   return (
-    <div className={cx('flex items-start gap-2.5 rounded-lg border px-3.5 py-3 text-[12.5px]', styles, className)}>
+    <div className={cx('flex items-start gap-2.5 rounded-lg border px-3.5 py-3 text-[13.5px]', styles, className)}>
       <Icon size={15} strokeWidth={2} className="mt-[1px] shrink-0" />
       <div className="min-w-0 flex-1">
         {title ? <p className="font-semibold">{title}</p> : null}
@@ -143,8 +143,8 @@ export function EmptyState({ icon: Icon, title, description, action, className =
           <Icon size={20} strokeWidth={1.6} />
         </div>
       ) : null}
-      <h3 className="text-[14px] font-semibold text-[var(--ink)]">{title}</h3>
-      {description ? <p className="mt-1 max-w-[42ch] text-[12.5px] leading-relaxed text-[var(--ink-3)]">{description}</p> : null}
+      <h3 className="text-[15px] font-semibold text-[var(--ink)]">{title}</h3>
+      {description ? <p className="mt-1 max-w-[42ch] text-[13.5px] leading-relaxed text-[var(--ink-3)]">{description}</p> : null}
       {action ? <div className="mt-4">{action}</div> : null}
     </div>
   )
@@ -166,11 +166,11 @@ export function DetailGrid({ children }) {
 export function ZaReadOnly({ value, label = 'Zoning Administrator only' }) {
   return (
     <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--surface-2)] px-3.5 py-3">
-      <div className="mb-1 flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-3)]">
+      <div className="mb-1 flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-3)]">
         <Lock size={11} strokeWidth={2.2} />
         {label}
       </div>
-      <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-[var(--ink)]">
+      <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-[var(--ink)]">
         {value ? value : <span className="italic text-[var(--ink-3)]">Pending ZA review</span>}
       </p>
     </div>
@@ -182,7 +182,7 @@ export function Pagination({ page, pages, total, pageSize, onPage, onPageSize, l
   const to = Math.min(total, page * pageSize)
   return (
     <div className="flex flex-col gap-3 border-t border-[var(--border)] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-      <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--ink-3)]">
+      <div className="flex flex-wrap items-center gap-2 text-[13px] text-[var(--ink-3)]">
         {left || (
           <span>
             {from}–{to} of {total}
@@ -192,7 +192,7 @@ export function Pagination({ page, pages, total, pageSize, onPage, onPageSize, l
         <label className="flex items-center gap-1.5">
           <span className="sr-only">Rows per page</span>
           <select
-            className="h-8 rounded-md border border-[var(--border)] bg-[var(--surface)] px-1.5 text-[12px] text-[var(--ink-2)]"
+            className="h-8 rounded-md border border-[var(--border)] bg-[var(--surface)] px-1.5 text-[13px] text-[var(--ink-2)]"
             value={pageSize}
             onChange={(event) => onPageSize(Number(event.target.value))}
           >
@@ -214,7 +214,7 @@ export function Pagination({ page, pages, total, pageSize, onPage, onPageSize, l
         >
           <ChevronLeft size={16} />
         </button>
-        <span className="min-w-[92px] text-center text-[12px] text-[var(--ink-2)]">
+        <span className="min-w-[92px] text-center text-[13px] text-[var(--ink-2)]">
           Page {page} of {pages}
         </span>
         <button
