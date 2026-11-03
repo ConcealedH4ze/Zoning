@@ -1,0 +1,677 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Building2,
+  ChevronRight,
+  FileText,
+  Plus,
+  Search,
+  ScrollText,
+  Upload,
+  X,
+} from 'lucide-react'
+import { api } from '../lib/api.js'
+import { useAuth } from '../lib/auth.jsx'
+import { MODULES } from '../modules.js'
+import { cx, formatDate, formatMoney, formatNumber } from '../lib/format.js'
+import { Alert, Badge, Button, CardSkeleton, PageHeader, StatusBadge, Pagination } from '../components/ui.jsx'
+import ExportMenu from '../components/ExportMenu.jsx'
+import ImportDialog from '../components/ImportDialog.jsx'
+
+const emptyFilters = { q: '', from: '', to: '', classification_id: '', decision: '', barangay_id: '' }
+
+function DraftMeta({ row }) {
+  if (row.status !== 'draft') return null
+  const missing = row.missing_fields?.length || 0
+  return (
+    <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--ink-3)]">
+      <span className="rounded-full bg-[var(--warn-soft)] px-1.5 py-0.5 font-medium text-[var(--warn)]">
+        Missing {missing}
+      </span>
+      {row.updated_by_name ? <span>edited by {row.updated_by_name}</span> : null}
+    </span>
+  )
+}
+
+function SortHeader({ label, sortKey, sort, dir, onSort, align = 'left', className = '' }) {
+  const active = sort === sortKey
+  const Icon = active ? (dir === 'asc' ? ArrowUp : ArrowDown) : ArrowUpDown
+  return (
+    <th className={className} style={{ textAlign: align }}>
+      <button
+        type="button"
+        onClick={() => onSort(sortKey)}
+        className={cx(
+          'inline-flex items-center gap-1 whitespace-nowrap transition-colors hover:text-[var(--ink)]',
+          active && 'text-[var(--ink)]',
+          align === 'right' && 'flex-row-reverse',
+        )}
+      >
+        {label}
+        <Icon size={11} className={active ? 'opacity-90' : 'opacity-35'} />
+      </button>
+    </th>
+  )
+}
+
+export default function RecordList({ moduleKey }) {
+  const config = MODULES[moduleKey]
+  const { permissions } = useAuth()
+  const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const requestedView = searchParams.get('view')
+  const [filters, setFilters] = useState(emptyFilters)
+  const [view, setView] = useState(['drafts', 'complete', 'mine'].includes(requestedView) ? requestedView : 'all')
+  const [debouncedQ, setDebouncedQ] = useState('')
+  const [sort, setSort] = useState('date')
+  const [dir, setDir] = useState('desc')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(25)
+  const [data, setData] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [lookups, setLookups] = useState({ barangays: [], classifications: [] })
+  const [reloadKey, setReloadKey] = useState(0)
+  const [importOpen, setImportOpen] = useState(false)
+  const hasData = useRef(false)
+
+  useEffect(() => {
+    hasData.current = false
+  }, [moduleKey])
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') setReloadKey((key) => key + 1)
+    }, 15000)
+    return () => clearInterval(timer)
+  }, [])
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQ(filters.q.trim()), 250)
+    return () => clearTimeout(timer)
+  }, [filters.q])
+
+  useEffect(() => {
+    let alive = true
+    api
+      .get('/lookups')
+      .then((result) => {
+        if (alive) setLookups(result)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const queryString = useMemo(() => {
+    const params = new URLSearchParams()
+    if (debouncedQ) params.set('q', debouncedQ)
+    if (filters.from) params.set('from', filters.from)
+    if (filters.to) params.set('to', filters.to)
+    if (filters.classification_id) params.set('classification_id', filters.classification_id)
+    if (filters.decision) params.set('decision', filters.decision)
+    if (filters.barangay_id) params.set('barangay_id', filters.barangay_id)
+    if (view === 'drafts') params.set('status', 'draft')
+    if (view === 'complete') params.set('status', 'complete')
+    if (view === 'mine') {
+      params.set('mine', '1')
+      params.set('status', 'draft')
+    }
+    params.set('sort', sort)
+    params.set('dir', dir)
+    params.set('page', String(page))
+    params.set('pageSize', String(pageSize))
+    return params.toString()
+  }, [debouncedQ, filters, sort, dir, page, pageSize, view])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    if (!hasData.current) setLoading(true)
+    setError('')
+    api
+      .get(`/${moduleKey}?${queryString}`, { signal: controller.signal })
+      .then((result) => {
+        setData(result)
+        hasData.current = true
+        if (result.page !== page) setPage(result.page)
+      })
+      .catch((requestError) => {
+        if (requestError.name !== 'AbortError') setError(requestError.message)
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false)
+      })
+    return () => controller.abort()
+  }, [moduleKey, queryString, page, reloadKey])
+
+  const updateFilter = (key, value) => {
+    setFilters((current) => ({ ...current, [key]: value }))
+    setPage(1)
+  }
+
+  const changeSort = (key) => {
+    if (sort === key) setDir((value) => (value === 'asc' ? 'desc' : 'asc'))
+    else {
+      setSort(key)
+      setDir('desc')
+    }
+    setPage(1)
+  }
+
+  const activeFilters = Object.entries(filters).some(([, value]) => value !== '')
+
+  const resetFilters = () => {
+    setFilters(emptyFilters)
+    setPage(1)
+  }
+
+  const exportParams = {
+    q: debouncedQ,
+    from: filters.from,
+    to: filters.to,
+    classification_id: filters.classification_id,
+    decision: filters.decision,
+    barangay_id: filters.barangay_id,
+    sort,
+    dir,
+  }
+
+  const docHeader = { lc: 'Decision No.', op: 'Permit No.', zc: 'Certificate No.' }[moduleKey]
+  const EmptyIcon = { lc: FileText, op: Building2, zc: ScrollText }[moduleKey]
+
+  const columns = []
+  if (moduleKey === 'lc') {
+    columns.push(
+      {
+        key: 'date',
+        label: 'Date',
+        sort: 'date',
+        className: 'whitespace-nowrap',
+        render: (row) => <span className="text-[var(--ink-2)]">{formatDate(row.doc_date)}</span>,
+      },
+      {
+        key: 'doc_no',
+        label: docHeader,
+        sort: 'doc_no',
+        render: (row) => (
+          <>
+            <Link
+              to={`/lc/${row.id}`}
+              onClick={(event) => event.stopPropagation()}
+              className="font-medium text-[var(--accent)] hover:underline"
+            >
+              {row.doc_no || 'Untitled draft'}
+            </Link>
+            <DraftMeta row={row} />
+          </>
+        ),
+      },
+      { key: 'owner', label: 'Owner', sort: 'owner', render: (row) => <span className="block max-w-[240px] truncate">{row.owner_name || '—'}</span> },
+      {
+        key: 'location',
+        label: 'Location',
+        sort: 'location',
+        className: 'hidden lg:table-cell',
+        render: (row) => <span className="block max-w-[190px] truncate text-[var(--ink-2)]">{row.location || '—'}</span>,
+      },
+      {
+        key: 'classification',
+        label: 'Classification',
+        sort: 'classification',
+        className: 'hidden md:table-cell',
+        render: (row) => <span className="text-[var(--ink-2)]">{row.classification_name || '—'}</span>,
+      },
+      {
+        key: 'area',
+        label: 'Area (sq. m.)',
+        sort: 'area',
+        align: 'right',
+        className: 'hidden xl:table-cell',
+        render: (row) => <span className="tabular-nums text-[var(--ink-2)]">{formatNumber(row.land_area)}</span>,
+      },
+      {
+        key: 'decision',
+        label: 'Decision',
+        sort: 'decision',
+        render: (row) => <StatusBadge status={row.decision} />,
+      },
+      {
+        key: 'amount',
+        label: 'Amount',
+        sort: 'amount',
+        align: 'right',
+        render: (row) => <span className="tabular-nums font-medium">{formatMoney(row.amount_paid)}</span>,
+      },
+    )
+  } else if (moduleKey === 'op') {
+    columns.push(
+      {
+        key: 'doc_no',
+        label: docHeader,
+        sort: 'doc_no',
+        render: (row) => (
+          <>
+            <Link
+              to={`/op/${row.id}`}
+              onClick={(event) => event.stopPropagation()}
+              className="font-medium text-[var(--accent)] hover:underline"
+            >
+              {row.doc_no || 'Untitled draft'}
+            </Link>
+            <DraftMeta row={row} />
+          </>
+        ),
+      },
+      {
+        key: 'date',
+        label: 'Date Issued',
+        sort: 'date',
+        className: 'whitespace-nowrap',
+        render: (row) => <span className="text-[var(--ink-2)]">{formatDate(row.date_issued)}</span>,
+      },
+      { key: 'owner', label: 'Owner', sort: 'owner', render: (row) => <span className="block max-w-[260px] truncate">{row.owner_name || '—'}</span> },
+      {
+        key: 'lc',
+        label: 'Locational Clearance',
+        render: (row) => (
+          <span className="flex items-center gap-2">
+            <span className="max-w-[160px] truncate text-[var(--ink-2)]">{row.lc_no || '—'}</span>
+            {row.manual_override ? <Badge tone="warn">Manual</Badge> : null}
+          </span>
+        ),
+      },
+      {
+        key: 'amount',
+        label: 'Amount',
+        sort: 'amount',
+        align: 'right',
+        render: (row) => <span className="tabular-nums font-medium">{formatMoney(row.amount_paid)}</span>,
+      },
+    )
+  } else {
+    columns.push(
+      {
+        key: 'doc_no',
+        label: docHeader,
+        sort: 'doc_no',
+        render: (row) => (
+          <>
+            <Link
+              to={`/zc/${row.id}`}
+              onClick={(event) => event.stopPropagation()}
+              className="font-medium text-[var(--accent)] hover:underline"
+            >
+              {row.doc_no || 'Untitled draft'}
+            </Link>
+            <DraftMeta row={row} />
+          </>
+        ),
+      },
+      {
+        key: 'date',
+        label: 'Date Issued',
+        sort: 'date',
+        className: 'whitespace-nowrap',
+        render: (row) => <span className="text-[var(--ink-2)]">{formatDate(row.date_issued)}</span>,
+      },
+      {
+        key: 'owner',
+        label: 'Registered Owner',
+        sort: 'owner',
+        render: (row) => <span className="block max-w-[230px] truncate">{row.registered_owner || '—'}</span>,
+      },
+      {
+        key: 'location',
+        label: 'Location',
+        sort: 'location',
+        className: 'hidden lg:table-cell',
+        render: (row) => <span className="block max-w-[190px] truncate text-[var(--ink-2)]">{row.location || '—'}</span>,
+      },
+      {
+        key: 'classification',
+        label: 'Classification',
+        sort: 'classification',
+        className: 'hidden lg:table-cell',
+        render: (row) => <span className="text-[var(--ink-2)]">{row.classification_name || '—'}</span>,
+      },
+      {
+        key: 'area',
+        label: 'Total area',
+        sort: 'area',
+        align: 'right',
+        className: 'hidden xl:table-cell',
+        render: (row) => <span className="tabular-nums text-[var(--ink-2)]">{formatNumber(row.total_area)}</span>,
+      },
+      {
+        key: 'amount',
+        label: 'Amount',
+        sort: 'amount',
+        align: 'right',
+        render: (row) => <span className="tabular-nums font-medium">{formatMoney(row.amount_paid)}</span>,
+      },
+    )
+  }
+
+  const summary = data?.summary || { count: 0, draftCount: 0, completeCount: 0, totalCollection: 0 }
+  const views = [
+    ['all', 'All', summary.count],
+    ['drafts', 'Drafts', summary.draftCount],
+    ['complete', 'Complete', summary.completeCount],
+    ['mine', 'My drafts', null],
+  ]
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Registry"
+        title={config.plural}
+        description={config.description}
+        actions={
+          <>
+            {permissions?.canImport ? (
+              <Button variant="secondary" onClick={() => setImportOpen(true)}>
+                <Upload size={15} /> Import
+              </Button>
+            ) : null}
+            {permissions?.canExport ? <ExportMenu moduleKey={moduleKey} params={exportParams} /> : null}
+            <Link to={`${config.path}/new`} className="btn btn-primary">
+              <Plus size={15} /> New {config.short}
+            </Link>
+          </>
+        }
+      />
+
+      <div className="mb-3 flex flex-wrap gap-1.5">
+        {views.map(([key, label, count]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => {
+              setView(key)
+              setPage(1)
+              setSearchParams(key === 'all' ? {} : { view: key }, { replace: true })
+            }}
+            className={cx(
+              'flex h-8 items-center gap-1.5 rounded-full border px-3 text-[11.5px] font-medium transition-colors',
+              view === key
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-2)] hover:bg-[var(--surface-2)]',
+            )}
+          >
+            {label}
+            {count !== null && count !== undefined ? <span className="tabular-nums opacity-70">{count}</span> : null}
+          </button>
+        ))}
+      </div>
+
+      <div className="card mb-4 p-3">
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="min-w-[220px] flex-1">
+            <label className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="search">
+              Search
+            </label>
+            <div className="relative">
+              <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ink-3)]" />
+              <input
+                id="search"
+                className="input input-sm pl-9"
+                value={filters.q}
+                onChange={(event) => updateFilter('q', event.target.value)}
+                placeholder="Document no., owner, lot no.…"
+              />
+              {filters.q ? (
+                <button
+                  type="button"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-[var(--ink-3)] hover:text-[var(--ink)]"
+                  onClick={() => updateFilter('q', '')}
+                  aria-label="Clear search"
+                >
+                  <X size={13} />
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="from">
+              From
+            </label>
+            <input
+              id="from"
+              type="date"
+              className="input input-sm w-[148px]"
+              value={filters.from}
+              onChange={(event) => updateFilter('from', event.target.value)}
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="to">
+              To
+            </label>
+            <input
+              id="to"
+              type="date"
+              className="input input-sm w-[148px]"
+              value={filters.to}
+              onChange={(event) => updateFilter('to', event.target.value)}
+            />
+          </div>
+
+          {moduleKey !== 'op' ? (
+            <>
+              <div>
+                <label className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="barangay">
+                  Barangay
+                </label>
+                <select
+                  id="barangay"
+                  className="input input-sm w-[170px]"
+                  value={filters.barangay_id}
+                  onChange={(event) => updateFilter('barangay_id', event.target.value)}
+                >
+                  <option value="">All barangays</option>
+                  {lookups.barangays.map((barangay) => (
+                    <option key={barangay.id} value={barangay.id}>
+                      {barangay.number} · {barangay.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="classification">
+                  Classification
+                </label>
+                <select
+                  id="classification"
+                  className="input input-sm w-[170px]"
+                  value={filters.classification_id}
+                  onChange={(event) => updateFilter('classification_id', event.target.value)}
+                >
+                  <option value="">All classifications</option>
+                  {lookups.classifications.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </>
+          ) : null}
+
+          {moduleKey === 'lc' ? (
+            <div>
+              <label className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="decision">
+                Decision
+              </label>
+              <select
+                id="decision"
+                className="input input-sm w-[128px]"
+                value={filters.decision}
+                onChange={(event) => updateFilter('decision', event.target.value)}
+              >
+                <option value="">All</option>
+                <option value="Granted">Granted</option>
+                <option value="Denied">Denied</option>
+              </select>
+            </div>
+          ) : null}
+
+          {activeFilters ? (
+            <Button variant="ghost" size="sm" onClick={resetFilters} className="text-[var(--ink-3)]">
+              <X size={13} /> Reset
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="card overflow-hidden">
+        {error ? (
+          <div className="p-4">
+            <Alert
+              tone="danger"
+              title="The records could not load"
+              action={
+                <Button size="sm" variant="secondary" onClick={() => setReloadKey((key) => key + 1)}>
+                  Try again
+                </Button>
+              }
+            >
+              {error}
+            </Alert>
+          </div>
+        ) : !data ? (
+          <CardSkeleton rows={7} />
+        ) : (
+          <>
+            <div className={cx('overflow-x-auto transition-opacity', loading && 'opacity-55')} aria-busy={loading}>
+              <table className="table">
+                <thead>
+                  <tr>
+                    {columns.map((column) => {
+                      if (!column.sort) {
+                        return (
+                          <th key={column.key} className={column.className} style={{ textAlign: column.align || 'left' }}>
+                            {column.label}
+                          </th>
+                        )
+                      }
+                      return (
+                        <SortHeader
+                          key={column.key}
+                          label={column.label}
+                          sortKey={column.sort}
+                          sort={sort}
+                          dir={dir}
+                          onSort={changeSort}
+                          align={column.align || 'left'}
+                          className={column.className}
+                        />
+                      )
+                    })}
+                    <th className="w-8" aria-label="Open" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.rows.length === 0 ? (
+                    <tr>
+                      <td colSpan={columns.length + 1} className="p-0">
+                        <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
+                          <div className="mb-4 grid h-11 w-11 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface-2)] text-[var(--ink-3)]">
+                            <EmptyIcon size={20} strokeWidth={1.6} />
+                          </div>
+                          <h3 className="text-[14px] font-semibold">
+                            {activeFilters ? 'No records match these filters' : config.emptyTitle}
+                          </h3>
+                          <p className="mt-1 max-w-[46ch] text-[12.5px] text-[var(--ink-3)]">
+                            {activeFilters
+                              ? 'Adjust the search or date range, or reset the filters.'
+                              : config.emptyDescription}
+                          </p>
+                          <div className="mt-4">
+                            {activeFilters ? (
+                              <Button size="sm" variant="secondary" onClick={resetFilters}>
+                                Clear filters
+                              </Button>
+                            ) : (
+                              <Link to={`${config.path}/new`} className="btn btn-secondary btn-sm">
+                                <Plus size={13} /> New {config.short}
+                              </Link>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  ) : (
+                    data.rows.map((row) => (
+                      <tr
+                        key={row.id}
+                        className="row-link"
+                        tabIndex={0}
+                        onClick={() => navigate(`/${moduleKey}/${row.id}`)}
+                        onKeyDown={(event) => {
+                          if (event.key !== 'Enter') return
+                          event.preventDefault()
+                          navigate(`/${moduleKey}/${row.id}`)
+                        }}
+                      >
+                        {columns.map((column) => (
+                          <td key={column.key} className={column.className} style={{ textAlign: column.align || 'left' }}>
+                            {column.render(row)}
+                          </td>
+                        ))}
+                        <td className="w-8 text-right">
+                          <ChevronRight size={14} className="inline text-[var(--ink-3)]" />
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <Pagination
+              page={data.page}
+              pages={data.pages}
+              total={data.total}
+              pageSize={pageSize}
+              onPage={setPage}
+              onPageSize={(size) => {
+                setPageSize(size)
+                setPage(1)
+              }}
+              left={
+                <div className="flex flex-wrap items-center gap-2">
+                  <span>
+                    {data?.total ?? summary.count} {(data?.total ?? summary.count) === 1 ? 'record' : 'records'}
+                  </span>
+                  {moduleKey === 'lc' ? (
+                    <>
+                      <span className="text-[var(--border-strong)]">·</span>
+                      <span className="font-medium text-[var(--ink)]">
+                        Total collection: {formatMoney(summary.totalCollection)}
+                      </span>
+                    </>
+                  ) : null}
+                </div>
+              }
+            />
+          </>
+        )}
+      </div>
+
+      {permissions?.canImport ? (
+        <ImportDialog
+          open={importOpen}
+          onClose={() => setImportOpen(false)}
+          moduleKey={moduleKey}
+          module={config}
+          onDone={() => setReloadKey((key) => key + 1)}
+        />
+      ) : null}
+    </>
+  )
+}

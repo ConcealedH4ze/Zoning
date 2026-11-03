@@ -1,0 +1,165 @@
+import crypto from 'node:crypto'
+import bcrypt from 'bcryptjs'
+import { db } from './db.js'
+import { config } from './config.js'
+import { HttpError, nowIso } from './util.js'
+
+const COOKIE_NAME = 'laoag_session'
+const COOKIE_MAX_AGE = 30 * 24 * 60 * 60 * 1000
+
+const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex')
+
+export const hashPassword = (password) => bcrypt.hash(password, 10)
+export const verifyPassword = (password, hash) => bcrypt.compare(password, hash)
+
+export function permissionsFor(role) {
+  const recordRole = role === 'encoder' || role === 'monitoring' || role === 'za'
+  return {
+    canViewRecords: recordRole,
+    canEditRecords: recordRole,
+    canCompleteRecords: recordRole,
+    canReopen: role === 'za',
+    canEditZaFields: role === 'za',
+    canViewZaHistory: role === 'za',
+    canViewAdminAudit: role === 'admin' || role === 'za',
+    canManageUsers: role === 'admin',
+    canManageClassifications: role === 'admin',
+    canManageBackups: role === 'admin',
+    canExport: role === 'monitoring' || role === 'za',
+    canImport: role === 'za',
+  }
+}
+
+export function publicUser(row) {
+  if (!row) return null
+  return {
+    id: Number(row.id),
+    name: row.name,
+    username: row.username,
+    role: row.role,
+    roleLabel: row.role_label || row.role,
+    status: row.status,
+    createdAt: row.created_at,
+    lastLoginAt: row.last_login_at,
+    mustChangePassword: Boolean(row.must_change_password),
+    passwordResetBy: row.password_reset_by_name || null,
+    passwordResetAt: row.password_reset_at || null,
+    passwordChangedAt: row.password_changed_at || null,
+    permissions: permissionsFor(row.role),
+  }
+}
+
+export function userCount() {
+  return Number(db.prepare('SELECT COUNT(*) AS n FROM users').get().n)
+}
+
+export async function createSession(res, userId) {
+  const token = crypto.randomBytes(32).toString('base64url')
+  const now = new Date()
+  const expires = new Date(now.getTime() + config.sessionIdleMinutes * 60_000)
+  db.prepare(
+    'INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?, ?)',
+  ).run(hashToken(token), userId, now.toISOString(), now.toISOString(), expires.toISOString())
+  res.cookie(COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: false, // LAN deployment is plain HTTP; the app is never exposed to the internet.
+    path: '/',
+    maxAge: COOKIE_MAX_AGE,
+  })
+  return token
+}
+
+export function destroySession(req, res) {
+  const token = req.cookies?.[COOKIE_NAME]
+  if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token))
+  res.clearCookie(COOKIE_NAME, { path: '/' })
+}
+
+export function destroyUserSessions(userId) {
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId)
+}
+
+function readSession(req) {
+  const token = req.cookies?.[COOKIE_NAME]
+  if (!token) return null
+  const tokenHash = hashToken(token)
+  const row = db
+    .prepare(
+      `SELECT s.token_hash, s.expires_at, s.last_seen_at,
+              u.id, u.name, u.username, u.role, u.status, u.created_at, u.last_login_at,
+              u.must_change_password, u.password_reset_at, u.password_changed_at,
+              ru.name AS password_reset_by_name,
+              r.label AS role_label
+         FROM sessions s
+         JOIN users u ON u.id = s.user_id
+         LEFT JOIN users ru ON ru.id = u.password_reset_by
+         LEFT JOIN roles r ON r.slug = u.role
+        WHERE s.token_hash = ?`,
+    )
+    .get(tokenHash)
+  if (!row) return null
+  if (new Date(row.expires_at).getTime() < Date.now()) {
+    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash)
+    return null
+  }
+  if (row.status !== 'active') {
+    destroyUserSessions(row.id)
+    return null
+  }
+  // Sliding idle timeout, written at most once a minute to keep the DB quiet.
+  if (Date.now() - new Date(row.last_seen_at).getTime() > 60_000) {
+    const expires = new Date(Date.now() + config.sessionIdleMinutes * 60_000).toISOString()
+    db.prepare('UPDATE sessions SET last_seen_at = ?, expires_at = ? WHERE token_hash = ?').run(
+      nowIso(),
+      expires,
+      tokenHash,
+    )
+  }
+  return publicUser(row)
+}
+
+export function requireAuth(req, res, next) {
+  const user = readSession(req)
+  if (!user) return next(new HttpError(401, 'Your session has ended. Please sign in again.', { code: 'unauthenticated' }))
+  if (user.mustChangePassword && !req.originalUrl.startsWith('/api/auth/')) {
+    return next(
+      new HttpError(403, 'Choose a new password before continuing.', {
+        code: 'password_change_required',
+      }),
+    )
+  }
+  req.user = user
+  next()
+}
+
+/** Admin is deliberately excluded from every zoning-record endpoint. */
+export function requireRecordAccess(req, res, next) {
+  if (!req.user) return next(new HttpError(401, 'Sign in required.', { code: 'unauthenticated' }))
+  if (!req.user.permissions?.canViewRecords) {
+    return next(
+      new HttpError(403, 'Administrators manage the system, not zoning records.', {
+        code: 'admin_no_record_access',
+      }),
+    )
+  }
+  next()
+}
+
+export function requireRole(...roles) {
+  return (req, res, next) => {
+    if (!req.user) return next(new HttpError(401, 'Sign in required.', { code: 'unauthenticated' }))
+    if (!roles.includes(req.user.role)) {
+      return next(new HttpError(403, 'You do not have permission to do this.', { code: 'forbidden' }))
+    }
+    next()
+  }
+}
+
+export function cleanupSessions() {
+  db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(nowIso())
+}
+
+export function sessionUser(req) {
+  return readSession(req)
+}

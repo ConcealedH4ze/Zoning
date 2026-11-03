@@ -1,0 +1,128 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import express from 'express'
+import cookieParser from 'cookie-parser'
+import { config } from './config.js'
+import './db.js'
+import { cleanupSessions } from './auth.js'
+import { cleanupImports } from './excel.js'
+import { startBackupScheduler } from './backup.js'
+import { HttpError } from './util.js'
+import accounts from './routes/accounts.js'
+import users from './routes/users.js'
+import settings from './routes/settings.js'
+import dashboard from './routes/dashboard.js'
+import admin from './routes/admin.js'
+import audit from './routes/audit.js'
+import verify from './routes/verify.js'
+import backups from './routes/backups.js'
+import { recordRoutes } from './routes/records.js'
+
+const app = express()
+app.disable('x-powered-by')
+if (config.trustProxy) app.set('trust proxy', 1)
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN')
+  res.setHeader('Referrer-Policy', 'same-origin')
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'",
+  )
+  next()
+})
+
+app.use(express.json({ limit: '2mb' }))
+app.use(cookieParser())
+
+app.get('/api/health', (req, res) => {
+  res.json({ ok: true, app: 'LGU Laoag Zoning Encoding System', time: new Date().toISOString() })
+})
+
+app.use('/api/auth', accounts)
+app.use('/api/users', users)
+app.use('/api', settings)
+app.use('/api/dashboard', dashboard)
+app.use('/api/admin', admin)
+app.use('/api/admin/backups', backups)
+app.use('/api/audit', audit)
+app.use('/api/verify', verify)
+app.use('/api/lc', recordRoutes('lc'))
+app.use('/api/op', recordRoutes('op'))
+app.use('/api/zc', recordRoutes('zc'))
+
+app.use('/api', (req, res) => {
+  res.status(404).json({ error: 'Endpoint not found.' })
+})
+
+const indexHtml = path.join(config.distDir, 'index.html')
+if (fs.existsSync(config.distDir)) {
+  app.use('/assets', express.static(path.join(config.distDir, 'assets'), { maxAge: '30d', immutable: true }))
+  app.use(express.static(config.distDir, { index: false, maxAge: 0 }))
+}
+
+app.get('*', (req, res, next) => {
+  if (req.path.startsWith('/api/')) return next()
+  if (!fs.existsSync(indexHtml)) {
+    res.status(200).type('html').send(`<!doctype html>
+      <html><head><meta charset="utf-8"><title>LGU Laoag — Zoning Encoding System</title>
+      <style>body{font-family:system-ui,sans-serif;background:#faf9f6;color:#1b1a17;display:grid;place-items:center;height:100vh;margin:0}
+      div{max-width:520px;padding:32px;border:1px solid #e5e2da;background:#fff;border-radius:10px}
+      code{background:#f2f0e9;padding:2px 6px;border-radius:4px}</style></head>
+      <body><div><h1 style="font-size:20px;margin:0 0 12px">LGU Laoag Zoning Encoding System</h1>
+      <p style="color:#605c53;line-height:1.6">The server is running. The web interface has not been built yet.</p>
+      <p style="color:#605c53;line-height:1.6">Run <code>npm run build</code> once, then restart with <code>npm start</code>. For development, open the Vite address printed by <code>npm run dev</code>.</p></div></body></html>`)
+    return
+  }
+  res.sendFile(indexHtml)
+})
+
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err)
+  let status = err instanceof HttpError ? err.status : 500
+  let message = err instanceof HttpError ? err.message : 'Something went wrong on the server.'
+  let extra = err instanceof HttpError ? err.extra : {}
+  if (err.name === 'MulterError') {
+    status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400
+    message =
+      err.code === 'LIMIT_FILE_SIZE' ? 'That file is too large (maximum 15 MB).' : 'The file could not be uploaded.'
+    extra = {}
+  } else if (err.type === 'entity.parse.failed') {
+    status = 400
+    message = 'The request body is not valid JSON.'
+    extra = {}
+  }
+  if (status >= 500) console.error('[api]', err)
+  res.status(status).json({ error: message, ...extra })
+})
+
+cleanupSessions()
+cleanupImports()
+setInterval(cleanupSessions, 60 * 60 * 1000).unref()
+setInterval(cleanupImports, 60 * 60 * 1000).unref()
+startBackupScheduler({
+  info: (...args) => console.log(...args),
+  error: (...args) => console.error(...args),
+})
+
+const server = app.listen(config.port, config.host, () => {
+  console.log(`\nLGU Laoag — Zoning Encoding System`)
+  console.log(`  Local:   http://localhost:${config.port}`)
+  for (const entries of Object.values(os.networkInterfaces())) {
+    for (const entry of entries || []) {
+      if (entry.family === 'IPv4' && !entry.internal) console.log(`  Network: http://${entry.address}:${config.port}`)
+    }
+  }
+  if (config.baseUrl) console.log(`  BASE_URL: ${config.baseUrl} (used in QR codes)`)
+  console.log(`  Database: ${config.dbPath}`)
+  console.log(`  Backups:  ${config.backupDir}\n`)
+})
+
+const shutdown = () => {
+  server.close(() => process.exit(0))
+  setTimeout(() => process.exit(0), 3000).unref()
+}
+process.on('SIGINT', shutdown)
+process.on('SIGTERM', shutdown)

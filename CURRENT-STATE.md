@@ -1,0 +1,524 @@
+# LGU Laoag Zoning Encoding System — Current State
+
+**Report date:** 30 October 2026  
+**Purpose:** Implementation handover and planning context. This describes what is built and what remains; it is not a change request.  
+**Project root:** `/home/tyler/Desktop/Zoning`  
+**Primary reference:** `README.md` (operator instructions).  
+**Change implemented:** `RBAC Tightening and Draft Workflow – Change Plan.md` (all seven delivery items), plus the remaining build-brief item, inline barangay entry (section 5A).
+
+---
+
+## 1. At a glance
+
+| Item | Current state |
+| --- | --- |
+| Application | Offline web app for **LGU Laoag** zoning records |
+| Modules | Locational Clearance (LC) 2026, Occupancy Permit (OP), Zoning Certificate (ZC) |
+| Stack | React 18 + Vite 5 + Tailwind 3; Node + Express 4; SQLite WAL via Node's built-in `node:sqlite` |
+| Runtime | Node.js **24 or newer**; tested on Node 26.13.0 |
+| Build | `npm run build` succeeds; current assets are in `dist/` |
+| Tests | **17 passing** `node:test` cases covering API/RBAC, all record route methods, OP manual override, drafts, merge, inline barangays, the QR generation preference, import/export rules, password reset and migration |
+| Migrations | Automatic, versioned (`schema_version`, currently **v4**), with a pre-migration snapshot |
+| Roles | Administrator, Encoder, Monitoring, Zoning Administrator |
+| Admin record access | **None**, enforced on the server across all LC/OP/ZC routes, QR, export, import and dashboard |
+| Drafts | New records start as shared drafts; autosave, missing-field reporting, completion, reopen and activity timeline |
+| External services | None. No cloud, CDN, external fonts/icons/scripts |
+| Git | **No `.git` repository** in the project root |
+| Production database | `data/zoning.db` is on schema **v3** and will upgrade to **v4** automatically at the next server start (with a pre-migration snapshot). It holds 3 active accounts: `IT_admin` (Administrator), `Encoder` (Encoder) and `zoning` (Zoning Administrator). No Monitoring account yet; zero barangays and zero records |
+| Default URL | `http://localhost:8080` (`0.0.0.0:8080`) |
+| Running process | The app is served from the current build on port 8080. After a host restart, start it with `npm start`; no pre-change server process remains |
+| Config | No `.env` currently; defaults from `server/config.js` are in use |
+
+The system is a working implementation, not a mockup. It has not been through office UAT, Windows service installation, a real restore drill or a 13+ concurrent-user load test.
+
+---
+
+## 2. What changed in this delivery
+
+### 2.1 Admin confinement
+
+- `permissionsFor()` now exposes `canViewRecords`, `canEditRecords`, `canCompleteRecords`, `canReopen`, `canEditZaFields`, `canViewZaHistory`, `canViewAdminAudit`, `canManageUsers`, `canManageClassifications`, `canManageBackups`, `canExport` and `canImport`.
+- `requireRecordAccess` guards every `/api/{lc,op,zc}` route and the barangay write routes. Admin receives `403 admin_no_record_access`.
+- `GET /api/lookups` returns an empty barangay list to Admin; classifications remain available.
+- Client route guards send Admin to `/admin`; `/lc`, `/op`, `/zc`, `/print/*` are unavailable. Settings is Admin-only and contains no barangays.
+- Admin home shows pending/active accounts, last backup, app version and backup folder — no record counts or collections.
+- User administration, role/status changes, password resets, backup creation and backup downloads are written to `audit_log`.
+- Operators can read the account audit at `/audit` (Admin and ZA, read-only).
+- Admin password resets force a temporary password and `must_change_password`; the user must choose a new password at next sign-in.
+- Self-service password change is available to all users.
+- Admin cannot change their own role/status, including through the approve endpoint. The last active administrator cannot be removed.
+- Admin can still download backups; those downloads are audited. The OS-access limitation is documented below.
+
+### 2.2 Draft workflow and collaboration
+
+- All three record tables now have `status` (`draft`/`complete`), `completed_at`, `completed_by`, `editing_by`, `editing_at`.
+- `doc_no` is nullable for drafts; the unique partial index still rejects duplicate numbers among live records and ignores null/empty numbers.
+- Two schemas per module:
+  - **Draft:** optional fields, type-checked; minimum is a document number **or** owner name.
+  - **Complete:** the original required-field rules.
+- The server returns `missing_fields` on drafts; the UI shows a “Missing N” chip and the missing field names.
+- New records start as drafts. Autosave creates the record about 1.8 seconds after enough identity is typed (document number or owner), then merges only changed fields.
+- `version` is **required** on updates. For drafts, independent field edits merge; same-field edits return `409 field_conflicts` with the conflicting field names. Editing a completed record uses a full update with optimistic locking, not field-level merge, and returns `409 version_conflict`.
+- The conflict dialog offers **Keep theirs** (reload) and **Keep mine** (keep local values, load the server version, save deliberately).
+- Presence heartbeat every 20 seconds, stale after about 60 seconds. Forms poll every 12 seconds for drafts and merge only fields the user has not touched.
+- Registry tabs: All, Drafts, Complete, My drafts; lists poll every 15 seconds.
+- Activity timeline shows created, edited, completed, reopened and deleted events with user and timestamp.
+- Each record stores `qr_generation_mode` (`on_complete` by default, or `during_draft`). With `during_draft`, a persisted draft exposes a locator QR and a draft-marked label; verification still reports “Not valid yet” and withholds record details.
+- A complete record always has a QR and print label. With `on_complete`, a draft returns “Not valid yet” from `/verify`, has no QR, and cannot print a label.
+- Collections, dashboard counts, recent records and default exports use complete records only. Export has an **Include drafts** option that adds a Status column.
+- ZA can reopen a completed record; it becomes a draft and the QR is invalid until completed again.
+- Import rows with missing required fields become drafts instead of being rejected.
+
+---
+
+## 3. Architecture
+
+```text
+Workstation browser
+  React 18 SPA (dist/)
+        │ fetch('/api/...'), HttpOnly session cookie
+        ▼
+Node process (server/index.js)
+  Express 4
+  ├─ /api/auth, /api/users, /api/lookups, /api/barangays, /api/classifications
+  ├─ /api/lc, /api/op, /api/zc (shared record router)
+  ├─ /api/dashboard, /api/verify, /api/admin, /api/admin/backups, /api/audit
+  ├─ static dist/ + SPA fallback
+  └─ node:sqlite ──► data/zoning.db (WAL)
+                      data/backups/
+                      data/imports/
+```
+
+- One Node process serves the API and built client.
+- SQLite: WAL, `busy_timeout=8000`, `synchronous=NORMAL`, foreign keys on. All queries are synchronous on the main process.
+- `npm run dev` runs the API on 8080 and Vite on 5173 with `/api` proxied to `127.0.0.1:8080`.
+- No reverse proxy, TLS, queue, worker or external database is configured.
+- CSP is `default-src 'self'`; all fonts/icons are bundled and no remote asset is referenced.
+
+---
+
+## 4. Data model and migrations
+
+Migrations in `server/migrations.js` run at startup. `schema_version` tracks applied versions. An existing pre-framework database is adopted as version 1; before any upgrade the server writes `pre-migration-vN-<timestamp>.db` into `BACKUP_DIR` using `VACUUM INTO`.
+
+**Current version: 4**
+
+| Version | Change |
+| --- | --- |
+| 1 | Baseline schema |
+| 2 | `monitoring` role and password lifecycle columns (`must_change_password`, `password_reset_by`, `password_reset_at`, `password_changed_at`) |
+| 3 | Draft status, completion/presence columns, nullable document numbers and rebuilt record tables/indexes |
+| 4 | `qr_generation_mode` (`on_complete` default, `during_draft`) on all three record tables |
+
+| Table | Purpose / important columns |
+| --- | --- |
+| `schema_version` | Applied migration versions and timestamps |
+| `users` | Name, username, bcrypt hash, role, status, approval fields, last login, password reset/change fields |
+| `roles` | `admin`, `za`, `encoder`, `monitoring` with labels and sort order |
+| `sessions` | SHA-256 token hash, user, timestamps, sliding expiry |
+| `barangays` | Unique number, name; empty on a fresh install |
+| `classifications` | Unique name, sort order, active flag; 12 standard values seeded |
+| `locational_clearances` | LC fields, nullable `doc_no` + `doc_no_norm`, status/completion/presence, version and audit/soft-delete columns |
+| `occupancy_permits` | OP fields, optional `lc_id`, manual override and LC snapshots, status/completion/presence, version and audit columns |
+| `zoning_certificates` | ZC fields, status/completion/presence, version and audit columns |
+| `zc_area_classifications` | Repeatable ZC rows: zc FK, classification, area, sort order |
+| `audit_log` | Record/user/system actions, field, old/new value, user, timestamp |
+| `settings` | Backup markers and internal key/value state |
+
+Existing records become `complete` during migration and receive the safe `on_complete` QR default. A pre-migration snapshot is taken first. The current production database is on v3; it was reset and migrated during the account reset, with pre-reset and pre-migration snapshots in `data/backups/`. A copy including WAL was upgraded successfully during earlier verification. The v4 step only adds `qr_generation_mode` with an `on_complete` default; it was exercised on fresh test databases and a populated v1 database, but has not been started against the production file yet.
+
+---
+
+## 5. Roles and permissions (server-enforced)
+
+| Capability | Encoder | Monitoring | ZA | Admin |
+| --- | :-: | :-: | :-: | :-: |
+| View records and drafts | Yes | Yes | Yes | **No** |
+| Create/edit/complete records | Yes | Yes | Yes | **No** |
+| Delete own draft | Yes | Yes | Yes | No |
+| Delete any record (soft) | No | No | Yes | No |
+| Reopen completed record | No | No | Yes | No |
+| Edit ZA-only fields | No | No | Yes | No |
+| View ZA field history | No | No | Yes | No |
+| Export `.xlsx`/CSV | No | Yes | Yes | No |
+| Import `.xlsx` | No | No | Yes | No |
+| Record dashboard | Yes | Yes | Yes | **No** (Admin home instead) |
+| Add/edit barangays (inline on LC/ZC) | Yes | Yes | Yes | **No** |
+| Classifications | No | No | No | Yes |
+| Users, roles, resets, disable | No | No | No | Yes |
+| Backups create/list/download | No | No | No | Yes |
+| Account/system audit | No | No | Read-only | Read-only |
+
+`assertZaFields()` independently rejects non-ZA writes to LC Remarks, ZC Remarks and OP ZA Comment on create, update and merge. Every change is audited. Admin is deliberately excluded even though Admin can reset passwords and manage accounts; the audit trail and forced password change make impersonation visible and awkward, but OS-level access remains a separate risk.
+
+---
+
+## 6. Functional inventory
+
+### 6.1 Records
+
+- LC 2026, OP and ZC registries with search, date range, classification/barangay/decision filters where the module has those fields, sorting and 10/25/50/100 pagination.
+- OP list no longer shows dead barangay/classification filters.
+- Draft rows show “Untitled draft” when no number, a Missing-N chip and last editor.
+- LC collection total and dashboard collection count complete records only.
+- Duplicate numbers: case-insensitive, trimmed/collapsed whitespace, per module; a draft with a duplicate number is rejected; two drafts with blank numbers are allowed.
+- Soft delete: own draft by creator, any record by ZA; audit entry; no restore UI.
+
+### 6.2 Forms
+
+- LC: applicant/date, property (inline barangay number + name), decision, payment, ZA remarks, inspection remarks.
+- OP: permit, linked LC or manual legacy LC, payment, ZA comment. No property location, so no barangay picker.
+- ZC: certificate, property (same inline barangay picker), area-per-classification rows, payment, ZA remarks.
+- Inline barangays: type-ahead by number or name, new pairs added when focus leaves the pair, conflict prompt for a number/name already on file, and a **Manage barangays** modal for renames.
+- Draft autosave with field-level merge, saved/pending/error indicator, presence banner and remote-change pause.
+- **Save draft** and **Mark complete** for new/draft records; **Save changes** for complete records.
+- Duplicate-to-prefill remains available from detail.
+- Missing-field validation on **Mark complete** shows inline errors and focuses the first field.
+- Sticky footer, grouped sections, 44px controls, keyboard flow, inline errors, toast feedback.
+
+### 6.3 QR, verification and printing
+
+- QR generated on demand (error correction M, 512 px data URL). The QR identity is the stable `/verify/:module/:id` URL built from the record ID and `BASE_URL`.
+- Complete payload: verification URL, document number, owner, date/status and “LGU Laoag”. Draft payload: verification URL, “DRAFT”, a not-a-valid-document warning and “LGU Laoag”; it contains no draft document number, owner, payment or remarks.
+- PNG download, copy, printable 90 × 55 mm label.
+- The form’s **QR code generation** preference is persisted per record (`on_complete` default, or `during_draft`) and is audited when changed. Available in the LC, OP and ZC forms; a new record shows “QR will be available after this draft is saved” until autosave creates it.
+- Draft with `on_complete`: “QR available once completed”; the QR endpoint returns `409` and the print page refuses the draft.
+- Draft with `during_draft`: compact QR preview with a DRAFT badge, warning, PNG download and draft label. The draft label keeps the 90 × 55 mm size and adds a `DRAFT — NOT VALID` watermark, badge and footer.
+- `/verify/:module/:id` is public but LAN-IP restricted. Complete records show “Valid document” with limited fields; drafts show “Not valid yet”, a “still being prepared” message and no details, with or without an early QR; missing records show “Document not found.”
+- Reopening a completed record preserves the QR preference and makes verification not valid again; an early QR remains a locator only.
+- The verify API is unauthenticated and enumerable by ID; it exposes only number, owner, date and status.
+
+### 6.4 Export/import
+
+- Export (Monitoring/ZA): `.xlsx` or CSV, original column order, ZA columns read-only, LC `TOTAL COLLECTION`; optional `includeDrafts=1` adds a Status column.
+- Import (ZA): `.xlsx`/`.xlsm`, max 15 MB, sheet choice, header detection, mapping preview, duplicate report, up to 5,000 rows.
+- Unknown barangay number/name pairs in LC/ZC rows are created during import; the preview states how many new barangays will be added and shows examples.
+- Rows failing complete validation are imported as drafts. Rows with duplicates are skipped and counted; other errors are reported up to 40. Import is row-by-row and partial, not transactional.
+
+### 6.5 Dashboard and Admin home
+
+- Record dashboard: complete counts per module, monthly LC collection, all-time Granted/Denied, recent complete records, separate draft counts and links to draft tabs.
+- Admin home: pending/active/total users, last backup, app version, backup folder, admin scope explanation, audit link. No zoning data.
+
+### 6.6 Settings, backups and audit
+
+- Barangays: added and renamed inline by Encoder, Monitoring or ZA from the LC/ZC form; unique number and case-insensitive name; Admin has no access; create/rename audited; no delete.
+- Settings: Administrator only. Contains classifications and backups; the Barangays section has been removed.
+- Classifications: Admin add/rename/activate/deactivate; no delete.
+- Backups: Admin list/create/download; automatic daily snapshot after 02:00; retention; snapshots use `VACUUM INTO`; backup create/download audited.
+- Account audit: `/api/audit`, Admin/ZA read-only; user/system entries only.
+- Record activity: `/:id/activity`, available to record roles; delete/complete/reopen/field changes.
+
+---
+
+## 7. API and UI routes
+
+### Auth and account
+
+| Method | Path | Access |
+| --- | --- | --- |
+| GET | `/api/health` | Public |
+| GET | `/api/auth/setup` | Public |
+| POST | `/api/auth/register` | Public; first user Admin, later pending |
+| POST | `/api/auth/login` | Public |
+| POST | `/api/auth/logout` | Public session clear |
+| GET | `/api/auth/me` | Authenticated; allowed while password change is required |
+| POST | `/api/auth/change-password` | Authenticated; allowed while password change is required |
+| GET/POST/PATCH | `/api/users`, `/api/users/:id/approve`, `/api/users/:id`, `/api/users/:id/password` | Admin |
+
+### Records — base `/api/{lc|op|zc}`
+
+| Method | Path | Access / purpose |
+| --- | --- | --- |
+| GET | `/` | Record roles; list with counts, drafts, sorting, paging |
+| GET | `/:id` | Record roles; record + warnings + activity + QR (complete only) |
+| POST | `/` | Record roles; create draft by default, `status:'complete'` allowed |
+| PUT | `/:id` | Record roles; full update with required version and ZA guard |
+| PATCH | `/:id/merge` | Record roles; field-level merge `{version, changes}` |
+| POST | `/:id/complete` | Record roles; full validation, completion timestamp/user, QR |
+| POST | `/:id/reopen` | ZA; completed record becomes draft |
+| POST | `/:id/heartbeat` | Record roles; presence |
+| GET | `/:id/activity` | Record roles; activity timeline |
+| GET | `/:id/za-history` | ZA; restricted-field history |
+| DELETE | `/:id` | Own draft or ZA; soft delete |
+| GET | `/:id/qr` | Record roles; complete, or a draft with `during_draft` |
+| GET | `/export` | Monitoring/ZA |
+| POST | `/import/preview`, `/import/commit` | ZA |
+| GET | `/lc/project-types`, `/lc/lookup` | Record roles |
+
+### Other
+
+| Method | Path | Access |
+| --- | --- | --- |
+| GET | `/api/lookups` | Authenticated; barangay list empty for Admin |
+| POST/PUT | `/api/barangays`, `/api/barangays/:id` | Record roles; Admin 403 |
+| POST/PATCH | `/api/classifications`, `/api/classifications/:id` | Admin |
+| GET | `/api/dashboard` | Record roles; Admin 403 |
+| GET | `/api/verify/:module/:id` | Public, LAN-IP restricted |
+| GET | `/api/admin/overview` | Admin |
+| GET/POST | `/api/admin/backups`, `/api/admin/backups/download` | Admin |
+| GET | `/api/audit` | Admin/ZA |
+
+### Frontend routes
+
+| Route | Screen |
+| --- | --- |
+| `/login`, `/register` | Public auth |
+| `/change-password` | Authenticated; forced when required |
+| `/verify/:module/:id` | Public verification |
+| `/` | Dashboard for record roles; Admin home for Admin |
+| `/admin` | Admin only |
+| `/lc`, `/lc/new`, `/lc/:id`, `/lc/:id/edit` | LC registry/form/detail |
+| `/op`, `/op/new`, `/op/:id`, `/op/:id/edit` | OP registry/form/detail |
+| `/zc`, `/zc/new`, `/zc/:id`, `/zc/:id/edit` | ZC registry/form/detail |
+| `/print/:module/:id` | Complete records only |
+| `/settings` | Admin only; classifications and backups (no barangays) |
+| `/users` | Admin only |
+| `/audit` | Admin/ZA read-only |
+
+---
+
+## 8. Validation and concurrency rules
+
+| Rule | Draft | Complete |
+| --- | --- | --- |
+| Minimum identity | Document number **or** owner name | Document number, owner and all module-required fields |
+| LC requirements | Relaxed | Date, number, owner, barangay, classification, land area, decision |
+| OP requirements | Relaxed | Number, date issued, owner, linked LC or manual override with LC number |
+| ZC requirements | Relaxed | Number, registered owner, total area, barangay, date issued |
+| Dates | `YYYY-MM-DD` when present | Same; OR date cannot precede application/issue date |
+| Amounts/areas | Number ≥ 0 when present | Same, required where applicable |
+| ZC areas | Rows may be partial | Each row needs classification and area; max 40 |
+| Duplicate number | Enforced among all live records | Same |
+| `version` | Required on update/merge/complete | Same |
+| `qr_generation_mode` | `on_complete` default or `during_draft`; invalid values rejected | Same |
+| Warnings | Bldg. coverage > land area; ZC area sum mismatch | Same; warnings never block save |
+
+- Draft field-level merge compares each `from` with the current server value. A field is applied only if `from` still matches (or already equals `to`). Same-field edits return all conflicts.
+- Completed-record edits made through the full PUT path use optimistic locking and return `409 version_conflict`; the client offers reload/keep mine. Draft autosave uses `/merge`; complete-record autosave uses the full PUT so the document is updated as a whole.
+- Presence is advisory; there are no hard locks.
+
+---
+
+## 9. Verification performed
+
+### Automated
+
+`npm test` — **17/17 passing**:
+
+1. Admin `403` on every LC/OP/ZC route and method (list, get, QR, export, import preview, create, update, merge, complete, reopen, delete), plus lookup, project types and dashboard.
+2. Barangays can be created/reused and renamed only by record roles; conflicts return the existing pair; Admin sees none and cannot write; create/rename audit entries exist.
+3. Import preview counts an unknown barangay, commit creates the pair, and the imported LC resolves to the new location.
+4. Encoder and Monitoring cannot write ZA fields; ZA can.
+5. Draft saves partial data, returns missing fields, and completes.
+6. A completed OP requires a linked LC or a manual LC number; a draft reports the missing `lc_no`.
+7. Duplicate document numbers are rejected; two blank-number drafts are allowed.
+8. Field-level merge applies independent edits and rejects same-field conflicts.
+9. ZC area rows merge and conflict correctly.
+10. Updates without `version` are rejected.
+11. Drafts are excluded from collection totals, dashboard counts, default export and verification; status-filtered tab counts show all statuses.
+12. Encoder cannot export/import; Monitoring can export but not import.
+13. Admin password reset sets `must_change_password`, blocks record routes until changed, and is audited.
+14. QR preference defaults to `on_complete`, can be saved as `during_draft` independently on LC/OP/ZC, persists across reads and users, rejects invalid values, and a draft QR is available only when enabled (Admin still `403`).
+15. Draft QR verification stays not valid and exposes no number, owner, date, payment or remarks; changing the document number leaves the QR identity unchanged; the draft payload contains no draft details.
+16. Completing a record makes verification valid; reopening it preserves `during_draft`, makes verification not valid again, and the QR remains a locator with the not-a-valid-document warning.
+17. A populated v1 database migrates through v4, existing rows become complete with `on_complete`, all three tables receive `qr_generation_mode`, blank numbers are allowed for drafts, and a pre-migration backup exists.
+
+Tests run against a unique temporary database under `.test-data/system-<pid>-<timestamp>/`, start the real server on a random port, and remove only their own directory. The migration test also covers a populated v1 database.
+
+### Build and live smoke
+
+- `npm run build` succeeds; `dist/` contains the current client.
+- The production database was reset to zero accounts, upgraded to v3, and then three accounts were created. Pre-reset and pre-migration snapshots are in `data/backups/`.
+- Browser smoke on a scratch instance:
+  - Admin home, Users page, role list and account-management dialog render correctly.
+  - Encoder dashboard shows complete counts and a separate draft strip.
+  - LC registry shows draft chip, missing count, last editor and complete-only collection; draft tab counts remain global.
+  - LC draft autosave created a new record, saved an owner edit and then completed successfully; QR and activity timeline appeared.
+  - Verify page showed a complete LC as valid and a ZC draft as “Not valid yet.”
+  - ZC draft loaded existing area rows; changing total area and area autosaved through the merge endpoint.
+  - OP draft loaded legacy-LC/manual mode; OP registry no longer shows dead barangay/classification filters.
+  - Inline barangay smoke: a new LC draft autosaved. Typing `77` and tabbing to the name field did **not** create a barangay; after the name was entered and focus left the pair, `Brgy. 77 – Blur Barangay` was created, the Missing count dropped, and the form switched to “Saved as…”. A conflicting name showed “Brgy. 77 is already Blur Barangay. Use that?” and **Use that** restored the canonical name without creating a duplicate. **Manage barangays** renamed it and the form updated immediately; the create and rename audit rows contain old/new values. The Encoder sidebar has no Settings link.
+
+### QR preference and UI polish smoke (2 November 2026)
+
+Run on a scratch database and port, separate from `data/zoning.db`:
+
+- The LC form showed the **QR code generation** control with `When completed` selected; choosing `During drafting` on an unsaved form showed “QR will be available after this draft is saved.” Typing a document number autosaved, changed the URL to the edit route, kept `During drafting`, showed the `Form completion 3/7` bar and the collapsible **Draft QR preview**.
+- The preview fetched `/api/lc/:id/qr` on demand, rendered the QR with a `DRAFT` badge and “This QR does not indicate an approved or valid document.”, and offered **Download PNG** and **Print draft label**.
+- The draft verification page showed **Not valid yet**, the “still being prepared” message, and no document number, owner, payment or remarks.
+- The draft print page rendered the 90 × 55 mm card at the unchanged size with a `DRAFT` badge, `DRAFT — NOT VALID` status and footer, and a diagonal watermark; no “Valid document” wording appeared.
+- After completion, the same `/verify/lc/:id` URL showed **Valid document** with the encoded owner, and the print page returned to the normal completed label with the decision and no draft markings.
+- Draft detail pages rendered the draft QR panel for `during_draft` and “QR available once completed” for `on_complete`; the preference survived a full page load.
+- The OP and ZC forms both rendered the two-option control.
+- Keyboard `Enter` on a focused registry row opened the record; rows are focusable and show a visible focus ring.
+- No new console errors appeared during these flows.
+
+### Not tested
+
+- No real office Excel workbooks or real barangay/classification data.
+- No two-browser conflict-dialog or presence test beyond the API merge cases.
+- No password-reset UI flow (API flow is covered).
+- No print/label hardware or actual printed output (the draft and completed labels were inspected on screen only).
+- No automated reduced-motion or keyboard-only sweep beyond the registry row check; the global `prefers-reduced-motion` rule and focus styles were not visually compared in another browser.
+- No 13+ concurrent-user or autosave write-load test.
+- No Windows service/Task Scheduler deployment.
+- No restore-from-backup drill.
+- No cross-browser matrix beyond local Chromium.
+
+---
+
+## 10. Known gaps, risks and deviations
+
+### Operational
+
+1. **Zero barangays** in the production database. This is intentional: the first LC/ZC entry adds the pair inline (or an import creates it). There is no Settings pre-load step.
+2. Verification is LAN-IP restricted, not login-protected; IDs can be enumerated by anyone on the office network.
+3. Import is row-by-row and partial; there is no import history or undo.
+4. OP snapshots are copied on link/save; later LC changes do not auto-propagate to existing OPs.
+5. A ZC with zero area rows still produces no sum warning; saving is allowed.
+6. Only the QR label is printable; there is no full permit/certificate layout.
+7. No attachments/scans; no `.xls` import; no barangay/classification deletion.
+8. No backup restore UI or off-machine replication. Restore is manual.
+9. No installer/service; startup, firewall, fixed IP and `BASE_URL` are manual IT steps.
+10. Imported drafts may contain malformed optional values that passed the draft schema; staff must finish them.
+
+### Security and access
+
+11. **App-level RBAC cannot stop OS-level access.** IT can read `data/zoning.db` and downloaded backups. Restrict folder permissions, keep backups controlled, and treat Admin access as confidentiality-sensitive. This is documented in the README.
+12. Admin can reset a ZA password and impersonate them; the reset is audited, forces a password change and locks the real user out, but it is not technically prevented.
+13. No login rate limiting/lockout and no explicit CSRF/origin check. SameSite=Lax cookies reduce risk; the app is for a trusted LAN.
+14. HTTP-only LAN cookie (`secure: false`) is intentional; do not expose directly to the internet without TLS.
+15. Password policy is minimum 8 characters; there is no complexity or reuse policy.
+16. SQLite is synchronous on one Node process. Autosave increases small writes; load test before 13+ users and reconsider PostgreSQL if writes queue.
+
+### Migration and testing
+
+17. Migration v4 adds one column to each record table. It is tested from a populated v1 database and from fresh databases, but must still be started against a copy of the production database with the server stopped.
+18. Automated coverage is API/migration only; no browser automation, no concurrency/load test, no import fixture workbook.
+19. No Git history; changes are on disk only.
+20. The production database is still on v3 with three active accounts and will migrate to v4 on the next start. The pre-reset snapshot in `data/backups/` still contains the original administrator's password hash; restrict access to it or remove it once rollback is no longer needed.
+
+### Deviations from the brief
+
+- SQLite WAL rather than PostgreSQL (brief allowed SQLite for simplest setup).
+- Hand-built Tailwind primitives rather than shadcn/ui.
+- LAN-IP verification rather than staff login.
+
+---
+
+## 11. Open decisions for the office
+
+1. Should Monitoring keep export rights and record editing, or be read-only?
+2. Should completion require ZA approval, or can any records user mark complete? Current: any record role.
+3. Should Encoders edit completed records? Current: yes, with audit.
+4. Should the Admin keep backup download, given the OS-access risk? Current: yes, audited.
+5. Should `/verify` require a staff login in addition to the LAN restriction?
+6. Is full permit/certificate printing, or scanned attachments, needed?
+7. Should a “Needs ZA review” draft filter/notification exist? No email exists on the offline system.
+8. What is the real peak concurrency and should the deployment move to PostgreSQL before UAT?
+9. Who owns the second-drive/off-machine backup and the restore drill?
+10. Should the pre-reset snapshot containing the old administrator be kept for rollback, or removed now that the new accounts exist?
+
+---
+
+## 12. Runbook
+
+### First install / upgrade
+
+```bash
+npm install
+npm run build
+npm test
+npm start
+```
+
+- On startup, pending migrations run automatically and a pre-migration snapshot is written to `BACKUP_DIR`.
+- Open `http://<server-address>:8080`.
+- On an empty database, create the first administrator.
+- Barangays start empty; add them inline on the first LC/ZC that uses each one, or let an import create them.
+- Set `BASE_URL` to the fixed LAN address before printing QR labels.
+
+### Configuration
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `BASE_URL` | empty | LAN address used in QR codes |
+| `PORT` / `HOST` | `8080` / `0.0.0.0` | |
+| `DB_PATH` | `./data/zoning.db` | |
+| `BACKUP_DIR` | `./data/backups` | Point at a second drive/network folder |
+| `BACKUP_RETENTION` | `30` | |
+| `SESSION_IDLE_MINUTES` | `30` | Minimum 5 |
+| `TRUST_PROXY` | `0` | Only behind a controlled proxy |
+
+### Backup and restore
+
+- Automatic snapshot once per day after 02:00; manual snapshot and download in Settings/Backups for Admin.
+- Manual backups do **not** satisfy the automatic daily marker.
+- To restore: stop the server, replace `data/zoning.db` with the chosen snapshot, remove `zoning.db-wal` and `zoning.db-shm`, then start again.
+- Never copy only `zoning.db` from a running server; include WAL/SHM or use the snapshot/download feature. The migration rehearsal verified that copying the WAL is necessary.
+
+### Tests
+
+```bash
+npm test
+```
+
+The suite uses its own temporary database and server; it does not touch `data/zoning.db`.
+
+---
+
+## 13. Key file map
+
+| Path | Responsibility |
+| --- | --- |
+| `server/index.js` | Express setup, security headers, routes, static serving, cleanup, backup scheduler |
+| `server/config.js` | Env, paths, port/host, `BASE_URL`, LAN address check |
+| `server/db.js` | SQLite connection, pragmas, migrations, seeds, transactions/settings |
+| `server/schema.js` | Baseline schema and lookup seeds |
+| `server/barangays.js` | Barangay validation, create/reuse/rename, audit, Excel location parsing and preview counts |
+| `server/migrations.js` | Versioned migrations, pre-migration backup, table rebuilds |
+| `server/snapshot.js` | `VACUUM INTO` snapshot helper |
+| `server/auth.js` | Sessions, permissions matrix, guards, password hashing, forced change |
+| `server/modules.js` | Module definitions, list/get, draft/complete/reopen/merge, ZA guard, audit, areas, presence |
+| `server/excel.js` | Export/import, draft fallback, workbook parsing |
+| `server/audit.js` | Audit insert and field history |
+| `server/backup.js` | Snapshot creation/list/download, scheduler |
+| `server/routes/records.js` | Record, QR, activity, heartbeat, export/import routes |
+| `server/routes/accounts.js` | Setup/register/login/logout/me/change-password |
+| `server/routes/users.js` | Admin user approval/roles/status/resets |
+| `server/routes/admin.js`, `dashboard.js`, `audit.js`, `backups.js` | Admin overview, dashboard, account audit, backups |
+| `server/routes/settings.js` | Lookups, record-role barangay writes, Admin classifications |
+| `server/routes/verify.js` | LAN-only verification with draft handling |
+| `shared/schemas.js` | Draft/complete Zod schemas shared by client and server |
+| `client/src/lib/live.js` | Autosave, field merge, presence and polling hooks |
+| `client/src/components/BarangayPicker.jsx` | Inline Brgy. No./Name type-ahead, conflicts, and Manage barangays modal |
+| `client/src/components/DraftStatus.jsx` | Autosave indicator, draft banner, missing fields, presence/notice |
+| `client/src/components/ConflictDialog.jsx` | Keep theirs / keep mine conflict handling |
+| `client/src/App.jsx` | Router, auth/admin/audit guards, forced password redirect |
+| `client/src/components/Shell.jsx` | Role-aware sidebar and account menu |
+| `client/src/pages/AdminHome.jsx`, `Users.jsx`, `AuditLog.jsx`, `ChangePassword.jsx` | Admin/system screens |
+| `client/src/pages/RecordList.jsx`, `RecordDetail.jsx` | Draft-aware registries and detail/activity |
+| `client/src/pages/LCForm.jsx`, `OPForm.jsx`, `ZCForm.jsx` | Draft autosave, complete/reopen workflow, inline barangay picker on LC/ZC |
+| `client/src/pages/Verify.jsx`, `PrintLabel.jsx` | Verification and complete/draft-safe label |
+| `client/src/components/QrPreference.jsx` | Two-option QR generation preference, pending state, and on-demand draft QR preview |
+| `client/src/components/QrPanel.jsx` | QR panel; draft mode shows a DRAFT preview and draft label link |
+| `client/src/lib/qr.js` | Shared QR PNG download helper (draft files are named separately) |
+| `tests/system.test.js` | API, RBAC, draft, merge, migration tests |
+| `README.md` | Operator setup, roles, drafts, backups, caveats, tests |
+
+---
+
+## 14. Summary for planning
+
+The change plan and the remaining build-brief item are implemented end to end: Admin confinement, the Monitoring role, user-admin auditing, forced password changes, versioned migrations, shared drafts with autosave, field-level merge, presence/polling, reopen, activity timeline, draft-aware QR/verify/totals/export and import-as-draft, plus inline barangay entry with audited create/rename and import auto-creation.
+
+Highest-value next work is operational confidence, not new features:
+
+1. run a real-data UAT/import rehearsal with the office's actual LC/ZC sheets and barangay names;
+2. rehearse the v4 migration and restore on a production copy with the server stopped;
+3. exercise two-browser merge/conflict and presence behavior;
+4. load-test autosave with the expected 13+ users;
+5. decide the open product/security questions (verify auth, Admin backup download, Monitoring scope, completion approval).
+
+The most important code risks now are the single-process SQLite write load, the lack of browser automation/load tests, and the fact that OS-level access still bypasses every application role.
