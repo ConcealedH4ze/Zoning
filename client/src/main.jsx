@@ -7,6 +7,7 @@ import App from './App.jsx'
 import { AuthProvider } from './lib/auth.jsx'
 import { ToastProvider } from './lib/toast.jsx'
 import { ThemeProvider } from './lib/theme.jsx'
+import { DisplayProvider } from './lib/display.jsx'
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
@@ -14,7 +15,9 @@ ReactDOM.createRoot(document.getElementById('root')).render(
       <ToastProvider>
         <BrowserRouter>
           <AuthProvider>
-            <App />
+            <DisplayProvider>
+              <App />
+            </DisplayProvider>
           </AuthProvider>
         </BrowserRouter>
       </ToastProvider>

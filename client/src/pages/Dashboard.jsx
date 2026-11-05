@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowRight, Building2, FileText, Plus, ScrollText, Wallet } from 'lucide-react'
+import { ArrowRight, Building2, ClipboardList, FileText, Plus, ScrollText, Wallet } from 'lucide-react'
 import { api } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
 import { formatDate, formatMoney, monthLabel } from '../lib/format.js'
@@ -9,6 +9,7 @@ import { Alert, PageHeader, SectionCard, SkeletonBlock, StatusBadge } from '../c
 
 const MODULE_ICONS = { lc: FileText, op: Building2, zc: ScrollText }
 const ALL_MODULES = { lc: true, op: true, zc: true }
+const MODULE_BY_KEY = Object.fromEntries(MODULE_LIST.map((module) => [module.key, module]))
 
 function StatCard({ label, value, hint, icon: Icon, to, accent = false }) {
   const body = (
@@ -82,6 +83,39 @@ export default function Dashboard() {
   const noneSelected = selected.length === 0
   const selectedDrafts = selected.reduce((total, module) => total + drafts[module.key], 0)
   const recent = (data?.recent || []).filter((record) => shown[record.module])
+  const recentMine = data?.recentMine || []
+  const todoRows = []
+  if (canViewZa && data?.decisions?.awaitingDecision > 0) {
+    todoRows.push({
+      key: 'awaiting',
+      text: `${data.decisions.awaitingDecision} locational clearance${
+        data.decisions.awaitingDecision === 1 ? '' : 's'
+      } waiting for your decision`,
+      to: '/lc?view=awaiting',
+    })
+  }
+  for (const module of MODULE_LIST) {
+    const mine = data?.todo?.myDrafts?.[module.key] || 0
+    if (mine > 0) {
+      todoRows.push({
+        key: `draft-${module.key}`,
+        text: `${mine} ${module.short} draft${mine === 1 ? '' : 's'} you were working on`,
+        to: `${module.path}?view=mine`,
+      })
+    }
+  }
+  for (const module of MODULE_LIST) {
+    const finished = data?.todo?.finishedByOthers?.[module.key] || 0
+    if (finished > 0) {
+      todoRows.push({
+        key: `finished-${module.key}`,
+        text: `${finished} ${module.short} record${finished === 1 ? '' : 's'} you started ${
+          finished === 1 ? 'was' : 'were'
+        } finished by the ZA`,
+        to: `${module.path}?view=complete`,
+      })
+    }
+  }
 
   return (
     <>
@@ -204,18 +238,70 @@ export default function Dashboard() {
         )}
       </div>
 
-      {canViewZa && data?.decisions?.awaitingDecision > 0 ? (
-        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-[13px] text-[var(--ink-2)]">
-          <span className="font-semibold text-[var(--ink)]">
-            {data.decisions.awaitingDecision} LC{data.decisions.awaitingDecision === 1 ? '' : 's'} awaiting decision
-          </span>
-          <Link
-            to="/lc?view=awaiting"
-            className="font-medium text-[var(--accent)] underline underline-offset-2 hover:no-underline"
+      {data ? (
+        <div className="mt-4 grid gap-4 lg:grid-cols-2">
+          <SectionCard
+            title="Continue where you left off"
+            description="The records you touched last"
+            bodyClassName="py-2"
           >
-            Review them
-          </Link>
-          <span className="text-[12px] text-[var(--ink-3)]">Submitted records that still need a ZA decision.</span>
+            {recentMine.length === 0 ? (
+              <p className="py-5 text-[13.5px] text-[var(--ink-3)]">
+                Nothing yet. Open a registry and start a record; it will show here next time.
+              </p>
+            ) : (
+              <div className="divide-y divide-[var(--border)]">
+                {recentMine.map((record) => (
+                  <Link
+                    key={`${record.module}-${record.id}`}
+                    to={`/${record.module}/${record.id}`}
+                    className="flex items-center gap-3 rounded-md px-1 py-2.5 hover:bg-[var(--surface-2)]"
+                  >
+                    <span className="grid h-7 w-8 shrink-0 place-items-center rounded border border-[var(--border)] bg-[var(--surface-2)] text-[12px] font-semibold uppercase tracking-wide text-[var(--ink-3)]">
+                      {record.module}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[13.5px] font-medium text-[var(--ink)]">
+                        {record.doc_no || 'Untitled draft'}
+                      </p>
+                      <p className="truncate text-[12px] text-[var(--ink-3)]">{record.owner || '—'}</p>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[11.5px] font-medium ${
+                        record.status === 'draft'
+                          ? 'bg-[var(--warn-soft)] text-[var(--warn)]'
+                          : 'bg-[var(--ok-soft)] text-[var(--ok)]'
+                      }`}
+                    >
+                      {record.status === 'draft' ? 'Not finished yet' : canViewZa ? 'Complete' : 'Sent to ZA'}
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </SectionCard>
+
+          <SectionCard title="To do" description="Work that is waiting for you" bodyClassName="py-2">
+            {todoRows.length === 0 ? (
+              <p className="flex items-center gap-2 py-5 text-[13.5px] text-[var(--ink-3)]">
+                <ClipboardList size={16} /> Nothing is waiting. You are caught up.
+              </p>
+            ) : (
+              <ul className="divide-y divide-[var(--border)]">
+                {todoRows.map((row) => (
+                  <li key={row.key}>
+                    <Link
+                      to={row.to}
+                      className="flex items-center gap-2 rounded-md px-1 py-2.5 text-[13.5px] text-[var(--ink-2)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
+                    >
+                      <ArrowRight size={13} className="shrink-0 text-[var(--accent)]" />
+                      <span className="flex-1">{row.text}</span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </SectionCard>
         </div>
       ) : null}
 

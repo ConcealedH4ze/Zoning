@@ -17,7 +17,10 @@ import AuditLog from './pages/AuditLog.jsx'
 import ChangePassword from './pages/ChangePassword.jsx'
 import Verify from './pages/Verify.jsx'
 import PrintLabel from './pages/PrintLabel.jsx'
+import HelpCheatSheet from './pages/HelpCheatSheet.jsx'
+import RecordSummary from './pages/RecordSummary.jsx'
 import NotFound from './pages/NotFound.jsx'
+import SessionWarning from './components/SessionWarning.jsx'
 
 function Splash() {
   return (
@@ -49,12 +52,6 @@ function RecordOnly({ children }) {
   return children || <Outlet />
 }
 
-function QrOnly({ children }) {
-  const { user } = useAuth()
-  if (!user?.permissions?.canGenerateQr) return <Navigate to="/" replace />
-  return children
-}
-
 function AdminOnly({ children }) {
   const { user } = useAuth()
   if (!user?.permissions?.canManageUsers) return <Navigate to="/" replace />
@@ -80,19 +77,23 @@ function Home() {
 
 export default function App() {
   return (
-    <Routes>
+    <>
+      <SessionWarning />
+      <Routes>
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Register />} />
       <Route path="/verify/:module/:id" element={<Verify />} />
 
       <Route element={<RequireAuth />}>
         <Route path="/change-password" element={<ChangePassword />} />
-        <Route path="/print/:module/:id" element={<QrOnly><PrintLabel /></QrOnly>} />
+        <Route path="/print/:module/:id" element={<RecordOnly><PrintLabel /></RecordOnly>} />
+        <Route path="/summary/:moduleKey/:id" element={<RecordOnly><RecordSummary /></RecordOnly>} />
 
         <Route element={<Shell />}>
           <Route index element={<Home />} />
           <Route path="admin" element={<AdminOnly><AdminHome /></AdminOnly>} />
           <Route path="audit" element={<AuditOnly><AuditLog /></AuditOnly>} />
+          <Route path="help" element={<HelpCheatSheet />} />
 
           <Route element={<RecordOnly />}>
             <Route path="lc" element={<RecordList moduleKey="lc" />} />
@@ -116,7 +117,8 @@ export default function App() {
         </Route>
       </Route>
 
-      <Route path="*" element={<NotFound />} />
-    </Routes>
+        <Route path="*" element={<NotFound />} />
+      </Routes>
+    </>
   )
 }

@@ -74,20 +74,6 @@ const version = () => z.coerce.number().int().optional()
 /** Roles a person may choose for themselves when registering. */
 export const SELF_REGISTER_ROLES = ['encoder', 'monitoring', 'za']
 
-export const QR_GENERATION_MODES = ['on_complete', 'during_draft']
-
-/**
- * When the record's QR code becomes available. This is a preference, not a
- * status: a draft QR never makes a record valid.
- */
-const qrMode = () =>
-  z.preprocess(
-    (v) => (v === undefined || v === null || v === '' ? 'on_complete' : v),
-    z.enum(QR_GENERATION_MODES, {
-      errorMap: () => ({ message: 'Choose when the QR code is generated.' }),
-    }),
-  )
-
 /* ------------------------------------------------------------------- LC */
 
 const lcFields = {
@@ -109,7 +95,6 @@ const lcFields = {
   amount_paid: money(),
   remarks: optText(4000),
   inspection_remarks: optText(4000),
-  qr_generation_mode: qrMode(),
   version: version(),
 }
 
@@ -142,7 +127,6 @@ const lcDraftFields = {
   amount_paid: money(),
   remarks: optText(4000),
   inspection_remarks: optText(4000),
-  qr_generation_mode: qrMode(),
   version: version(),
 }
 
@@ -182,7 +166,6 @@ export const opCompleteSchema = z
     or_date: optDate(),
     amount_paid: money(),
     za_comment: optText(4000),
-    qr_generation_mode: qrMode(),
     version: version(),
   })
   .superRefine((value, ctx) => {
@@ -217,7 +200,6 @@ export const opDraftSchema = z
     or_date: optDate(),
     amount_paid: money(),
     za_comment: optText(4000),
-    qr_generation_mode: qrMode(),
     version: version(),
   })
   .superRefine((value, ctx) => {
@@ -263,7 +245,6 @@ export const zcCompleteSchema = z.object({
   amount_paid: money(),
   remarks: optText(4000),
   areas: z.array(zcAreaComplete).max(40).default([]),
-  qr_generation_mode: qrMode(),
   version: version(),
 })
 
@@ -282,7 +263,6 @@ export const zcDraftSchema = z
     amount_paid: money(),
     remarks: optText(4000),
     areas: z.array(zcAreaDraft).max(40).default([]),
-    qr_generation_mode: qrMode(),
     version: version(),
   })
   .superRefine((value, ctx) => {

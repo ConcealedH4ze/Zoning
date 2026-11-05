@@ -66,6 +66,62 @@ router.get(
       .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
       .slice(0, 8)
 
+    // "Continue where you left off" and the plain to-do list are personal, so
+    // they are computed from the signed-in user's own edits.
+    const userId = req.user.id
+    const mineFor = (table) => ({
+      drafts: Number(
+        db
+          .prepare(
+            `SELECT COUNT(*) AS n FROM ${table}
+              WHERE deleted_at IS NULL AND status = 'draft' AND updated_by = ?`,
+          )
+          .get(userId).n,
+      ),
+      finished: Number(
+        db
+          .prepare(
+            `SELECT COUNT(*) AS n FROM ${table}
+              WHERE deleted_at IS NULL AND status = 'complete'
+                AND created_by = ? AND completed_by IS NOT NULL AND completed_by <> ?`,
+          )
+          .get(userId, userId).n,
+      ),
+    })
+
+    const recentMine = [
+      ...db
+        .prepare(
+          `SELECT id, doc_no, owner_name AS owner, doc_date AS date, status, updated_at
+             FROM locational_clearances WHERE deleted_at IS NULL AND updated_by = ?
+             ORDER BY updated_at DESC LIMIT 3`,
+        )
+        .all(userId)
+        .map((row) => ({ ...row, module: 'lc' })),
+      ...db
+        .prepare(
+          `SELECT id, doc_no, owner_name AS owner, date_issued AS date, status, updated_at
+             FROM occupancy_permits WHERE deleted_at IS NULL AND updated_by = ?
+             ORDER BY updated_at DESC LIMIT 3`,
+        )
+        .all(userId)
+        .map((row) => ({ ...row, module: 'op' })),
+      ...db
+        .prepare(
+          `SELECT id, doc_no, registered_owner AS owner, date_issued AS date, status, updated_at
+             FROM zoning_certificates WHERE deleted_at IS NULL AND updated_by = ?
+             ORDER BY updated_at DESC LIMIT 3`,
+        )
+        .all(userId)
+        .map((row) => ({ ...row, module: 'zc' })),
+    ]
+      .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))
+      .slice(0, 3)
+
+    const lcMine = mineFor('locational_clearances')
+    const opMine = mineFor('occupancy_permits')
+    const zcMine = mineFor('zoning_certificates')
+
     res.json({
       counts: {
         lc: countOf('locational_clearances', 'complete'),
@@ -89,6 +145,11 @@ router.get(
           }
         : {}),
       recent,
+      recentMine,
+      todo: {
+        myDrafts: { lc: lcMine.drafts, op: opMine.drafts, zc: zcMine.drafts },
+        finishedByOthers: { lc: lcMine.finished, op: opMine.finished, zc: zcMine.finished },
+      },
       pendingUsers: 0,
     })
   }),

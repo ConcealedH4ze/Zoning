@@ -9,6 +9,7 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true)
   const [expired, setExpired] = useState(false)
   const [baseUrl, setBaseUrl] = useState('')
+  const [sessionIdleMinutes, setSessionIdleMinutes] = useState(30)
 
   useEffect(() => {
     let alive = true
@@ -18,6 +19,7 @@ export function AuthProvider({ children }) {
         if (!alive) return
         setUser(data.user)
         setBaseUrl(data.baseUrl || '')
+        if (data.sessionIdleMinutes) setSessionIdleMinutes(data.sessionIdleMinutes)
       })
       .catch(() => {})
       .finally(() => {
@@ -41,6 +43,7 @@ export function AuthProvider({ children }) {
     const data = await api.post('/auth/login', { username, password })
     setUser(data.user)
     setExpired(false)
+    if (data.sessionIdleMinutes) setSessionIdleMinutes(data.sessionIdleMinutes)
     return data.user
   }, [])
 
@@ -69,12 +72,24 @@ export function AuthProvider({ children }) {
     const data = await api.get('/auth/me')
     setUser(data.user)
     setBaseUrl(data.baseUrl || '')
+    if (data.sessionIdleMinutes) setSessionIdleMinutes(data.sessionIdleMinutes)
     return data.user
   }, [])
 
   return (
     <AuthContext.Provider
-      value={{ user, loading, expired, baseUrl, login, register, logout, refresh, permissions: user?.permissions }}
+      value={{
+        user,
+        loading,
+        expired,
+        baseUrl,
+        sessionIdleMinutes,
+        login,
+        register,
+        logout,
+        refresh,
+        permissions: user?.permissions,
+      }}
     >
       {children}
     </AuthContext.Provider>

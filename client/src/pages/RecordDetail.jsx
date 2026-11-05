@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, CheckCircle2, Copy, Pencil, RotateCcw, ShieldCheck, Trash2 } from 'lucide-react'
+import { ArrowLeft, Copy, Pencil, Printer, ShieldCheck, Trash2 } from 'lucide-react'
 import { api } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
 import { useToast } from '../lib/toast.jsx'
@@ -51,13 +51,10 @@ export default function RecordDetail({ moduleKey }) {
   const [loading, setLoading] = useState(true)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
-  const [reopenOpen, setReopenOpen] = useState(false)
-  const [reopening, setReopening] = useState(false)
   const [history, setHistory] = useState(null)
   const [refreshKey, setRefreshKey] = useState(0)
   const canEditZa = Boolean(permissions?.canEditZaFields)
   const canViewZa = Boolean(permissions?.canViewZaFields)
-  const canGenerateQr = Boolean(permissions?.canGenerateQr)
 
   useEffect(() => {
     let alive = true
@@ -112,20 +109,6 @@ export default function RecordDetail({ moduleKey }) {
     } catch (requestError) {
       toast(requestError.message, 'error')
       setDeleting(false)
-    }
-  }
-
-  const reopen = async () => {
-    setReopening(true)
-    try {
-      const result = await api.post(`/${moduleKey}/${id}/reopen`, { version: data.record.version })
-      setData((current) => ({ ...current, record: result.record, qr: null }))
-      setReopenOpen(false)
-      toast('Reopened as a draft. It is no longer a valid document until completed again.', 'info')
-    } catch (requestError) {
-      toast(requestError.message, 'error')
-    } finally {
-      setReopening(false)
     }
   }
 
@@ -194,15 +177,7 @@ export default function RecordDetail({ moduleKey }) {
               </h1>
               <StatusBadge
                 status={record.status}
-                label={
-                  isDraft
-                    ? missing.length === 0
-                      ? canViewZa
-                        ? 'Submitted to ZA'
-                        : 'Submitted'
-                      : 'Draft'
-                    : undefined
-                }
+                label={isDraft ? 'Not finished yet' : canViewZa ? 'Complete' : 'Sent to ZA'}
               />
               {!isDraft && isLc && canViewZa ? <StatusBadge status={status} /> : null}
               {!isDraft && !isLc ? <Badge tone="granted">Issued</Badge> : null}
@@ -218,10 +193,8 @@ export default function RecordDetail({ moduleKey }) {
                   ? ` · last edited by ${record.updated_by_name}`
                   : ''}
                 {missing.length
-                  ? ` · missing ${missing.length}: ${missing.join(', ')}`
-                  : canViewZa
-                    ? ' · ready for ZA review & completion'
-                    : ' · submitted to Zoning Administrator'}
+                  ? ` · ${missing.length} ${missing.length === 1 ? 'thing' : 'things'} still to fill in: ${missing.join(', ')}`
+                  : ''}
               </p>
             ) : record.completed_by_name ? (
               <p className="mt-1 text-[12.5px] text-[var(--ink-3)]">
@@ -231,41 +204,38 @@ export default function RecordDetail({ moduleKey }) {
             ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="secondary" onClick={() => navigate(`/${moduleKey}/new?from=${record.id}`)}>
-              <Copy size={14} /> Duplicate
-            </Button>
-            {permissions?.canReopen && !isDraft ? (
-              <Button variant="secondary" onClick={() => setReopenOpen(true)}>
-                <RotateCcw size={14} /> Reopen
-              </Button>
-            ) : null}
             {canDelete ? (
               <Button variant="secondary" size="icon" onClick={() => setConfirmOpen(true)} aria-label="Delete record" title="Delete record">
                 <Trash2 size={15} />
               </Button>
             ) : null}
+            <Link to={`/summary/${moduleKey}/${record.id}`} className="btn btn-secondary">
+              <Printer size={14} /> Print summary
+            </Link>
+            {!isDraft ? (
+              <Link
+                to={`/${moduleKey}/new?from=${record.id}`}
+                className="btn btn-secondary"
+                title="Start a new record with this record’s details filled in"
+              >
+                <Copy size={14} /> Copy as new
+              </Link>
+            ) : null}
             <Link to={`/${moduleKey}/${record.id}/edit`} className="btn btn-primary">
-              {isDraft && canViewZa && missing.length === 0 ? (
-                <>
-                  <CheckCircle2 size={14} /> Review & Complete
-                </>
-              ) : (
-                <>
-                  <Pencil size={14} /> {isDraft ? (canViewZa ? 'Continue draft' : 'Edit submission') : 'Edit'}
-                </>
-              )}
+              <Pencil size={14} /> {isDraft ? (canViewZa ? 'Continue draft' : 'Edit submission') : 'Edit'}
             </Link>
           </div>
         </div>
       </div>
 
       {data.warnings?.length ? (
-        <Alert tone="warn" className="mb-4" title="Please confirm these figures">
+        <Alert tone="warn" className="mb-4" title="Please check these numbers">
           <ul className="list-disc space-y-1 pl-4">
             {data.warnings.map((warning) => (
               <li key={warning}>{warning}</li>
             ))}
           </ul>
+          <p className="mt-1.5 text-[12.5px]">You can still save. These are reminders, not blocks.</p>
         </Alert>
       ) : null}
 
@@ -427,19 +397,20 @@ export default function RecordDetail({ moduleKey }) {
         </div>
 
         <aside className="space-y-4">
-          {canGenerateQr ? (
+          {data.qr ? (
             <QrPanel
               qr={data.qr}
               docNo={record.doc_no}
               moduleKey={moduleKey}
               recordId={record.id}
               draft={isDraft}
-              qrGenerationMode={record.qr_generation_mode}
             />
           ) : null}
 
           <SectionCard title="Record details">
-            <DetailRow label="Status">{isDraft ? 'Draft' : canViewZa ? 'Complete' : 'Submitted'}</DetailRow>
+            <DetailRow label="Status">
+              {isDraft ? 'Not finished yet' : canViewZa ? 'Complete' : 'Sent to ZA'}
+            </DetailRow>
             <DetailRow label="Encoded by">{record.created_by_name || '—'}</DetailRow>
             <DetailRow label="Date encoded">{formatDateTime(record.created_at)}</DetailRow>
             <DetailRow label="Last edited by">{record.updated_by_name || '—'}</DetailRow>
@@ -447,7 +418,7 @@ export default function RecordDetail({ moduleKey }) {
             <DetailRow label="Version">v{record.version}</DetailRow>
           </SectionCard>
 
-          <SectionCard title="Activity" description="Created, edited, completed and reopened">
+          <SectionCard title="Activity" description="Created, edited and completed">
             {activity.length === 0 ? (
               <p className="text-[13px] text-[var(--ink-3)]">No activity recorded yet.</p>
             ) : (
@@ -459,7 +430,7 @@ export default function RecordDetail({ moduleKey }) {
                     </p>
                     <p className="mt-0.5 text-[13px] text-[var(--ink)]">
                       {entry.action === 'create'
-                        ? 'Created the draft'
+                        ? 'Created the record'
                         : entry.action === 'complete'
                           ? canViewZa
                             ? 'Marked the record complete'
@@ -522,27 +493,11 @@ export default function RecordDetail({ moduleKey }) {
         onClose={() => setConfirmOpen(false)}
         onConfirm={remove}
         busy={deleting}
-        title={`Delete ${record.doc_no || 'this draft'}?`}
-        description={
-          isDraft && !canEditZa
-            ? 'This draft will be discarded. It stays in the audit trail but cannot be restored from the app.'
-            : `${owner || 'This record'} will be removed from the ${config.plural.toLowerCase()} list.`
-        }
+        title={`Delete ${isDraft ? 'draft ' : ''}“${record.doc_no || 'Untitled draft'}”?`}
+        confirmLabel="Yes, delete it"
+        description={`${owner ? `${owner} · ` : ''}This can’t be undone from the app. The record stays in the audit trail.`}
       />
 
-      <ConfirmDialog
-        open={reopenOpen}
-        onClose={() => setReopenOpen(false)}
-        onConfirm={reopen}
-        busy={reopening}
-        confirmLabel="Reopen as draft"
-        tone="warn"
-        title="Reopen this completed record?"
-        description="The record becomes an editable draft again."
-      >
-        The QR code and verification page will show “Not valid yet” until the record is marked complete again. The action
-        is recorded in the audit trail.
-      </ConfirmDialog>
     </>
   )
 }

@@ -1,4 +1,4 @@
-import { AlertTriangle, Cloud, CloudOff, Loader2, RefreshCw, Save, Users } from 'lucide-react'
+import { AlertTriangle, Cloud, CloudOff, Loader2, RefreshCw, Users } from 'lucide-react'
 import { formatDateTime } from '../lib/format.js'
 import { Alert, Button } from './ui.jsx'
 
@@ -7,44 +7,59 @@ const timeLabel = (date) =>
     ? new Date(date).toLocaleTimeString('en-PH', {
         hour: '2-digit',
         minute: '2-digit',
-        hour12: false,
+        hour12: true,
       })
     : ''
+
+/** The form fields have stable ids; jump to the first thing still missing. */
+const FIELD_IDS = { barangay_id: 'barangay_number' }
+
+/** Shown when a finished record refuses to give up a required value. */
+export const REQUIRED_FINISHED_MESSAGE =
+  'This can’t be left empty because the record is already finished. Type the value back.'
+
+export function jumpToField(field) {
+  const id = FIELD_IDS[field] || String(field).split('.')[0]
+  const element = document.getElementById(id)
+  if (!element) return
+  element.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  window.setTimeout(() => element.focus({ preventScroll: true }), 150)
+}
 
 export function AutosaveStatus({ state, disabled = false }) {
   if (disabled) {
     return (
-      <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--ink-3)]">
-        <CloudOff size={12} /> Autosave paused
+      <span className="saved-line is-pending">
+        <CloudOff size={14} /> Saving is paused until this part is finished
       </span>
     )
   }
   if (state?.status === 'saving') {
     return (
-      <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--ink-3)]">
-        <Loader2 size={12} className="animate-spin" /> Saving…
+      <span className="saved-line is-pending">
+        <Loader2 size={14} className="animate-spin" /> Saving…
       </span>
     )
   }
   if (state?.status === 'pending') {
     return (
-      <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--ink-3)]">
-        <Save size={12} /> Unsaved changes
+      <span className="saved-line is-pending">
+        <Cloud size={14} /> Unsaved changes — saving in a moment
       </span>
     )
   }
   if (state?.status === 'saved') {
     return (
-      <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--ok)]">
-        <Cloud size={12} /> Saved{state.at ? ` · ${timeLabel(state.at)}` : ''}
+      <span className="saved-line">
+        <Cloud size={14} /> All changes saved{state.at ? ` at ${timeLabel(state.at)}` : ''}
         {state.message ? ` · ${state.message}` : ''}
       </span>
     )
   }
   if (state?.status === 'error') {
     return (
-      <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--danger)]">
-        <CloudOff size={12} /> Not saved{state.message ? ` · ${state.message}` : ''}
+      <span className="saved-line is-error">
+        <CloudOff size={14} /> Not saved — {state.message || 'check the connection'}
       </span>
     )
   }
@@ -53,7 +68,10 @@ export function AutosaveStatus({ state, disabled = false }) {
 
 export function DraftBanner({ record, config, editors = [], notice, onReload, disabled, canViewZa = true }) {
   if (!record && !notice) return null
-  const missing = (record?.missing_fields || []).map((field) => config.missingFieldLabels?.[field] || field)
+  const missing = (record?.missing_fields || []).map((field) => ({
+    field,
+    label: config.missingFieldLabels?.[field] || field,
+  }))
   // requiredLabels excludes ZA-only fields, which are not completion duties.
   const totalFields = Object.keys(config?.requiredLabels || config?.missingFieldLabels || {}).length
   const filledFields = Math.max(0, totalFields - missing.length)
@@ -64,25 +82,37 @@ export function DraftBanner({ record, config, editors = [], notice, onReload, di
   return (
     <div className="space-y-2">
       {record?.status === 'draft' ? (
-        <div className="rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3.5 py-3 text-[13px] text-[var(--warn)]">
+        <div className="rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3.5 py-3 text-[13.5px] text-[var(--warn)]">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="rounded-full bg-[var(--surface)] px-2 py-0.5 text-[11.5px] font-semibold uppercase tracking-[0.08em]">
-              Draft
+              Not finished yet
             </span>
             {startedBy ? <span>started by {startedBy}</span> : null}
             {editedBy && editedBy !== startedBy ? <span>· last edited by {editedBy}</span> : null}
             {record.updated_at ? <span>· {formatDateTime(record.updated_at)}</span> : null}
           </div>
           {missing.length ? (
-            <p className="mt-1.5 leading-relaxed">
-              Still missing: <strong>{missing.join(', ')}</strong>
-            </p>
+            <div className="mt-2 leading-relaxed">
+              <p className="font-semibold">
+                {missing.length} {missing.length === 1 ? 'thing' : 'things'} still to fill in:
+              </p>
+              <ul className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+                {missing.map((item) => (
+                  <li key={item.field}>
+                    <button
+                      type="button"
+                      className="font-medium underline decoration-[var(--warn-border)] underline-offset-2 hover:no-underline"
+                      onClick={() => jumpToField(item.field)}
+                    >
+                      {item.label}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
           ) : (
             <p className="mt-1.5 leading-relaxed">
-              All required fields are filled.{' '}
-              {canViewZa
-                ? 'Mark it complete when it is ready.'
-                : 'Submit it to ZA when it is ready.'}
+              All needed fields are filled. The record finishes by itself on the next save.
             </p>
           )}
           {totalFields ? (
@@ -95,12 +125,12 @@ export function DraftBanner({ record, config, editors = [], notice, onReload, di
               aria-valuenow={filledFields}
             >
               <div className="flex items-center justify-between text-[11.5px] font-semibold uppercase tracking-[0.08em]">
-                <span>Form completion</span>
+                <span>Filled in</span>
                 <span className="tabular-nums">
-                  {filledFields}/{totalFields}
+                  {filledFields} of {totalFields}
                 </span>
               </div>
-              <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-[var(--surface)]">
+              <div className="mt-1 h-2 overflow-hidden rounded-full bg-[var(--surface)]">
                 <div
                   className="h-full rounded-full bg-[var(--warn)] transition-[width] duration-200"
                   style={{ width: `${completionPct}%` }}
@@ -110,12 +140,11 @@ export function DraftBanner({ record, config, editors = [], notice, onReload, di
           ) : null}
         </div>
       ) : record?.status === 'complete' ? (
-        <p className="text-[12.5px] text-[var(--ink-3)]">
-          {canViewZa ? 'Complete' : 'Submitted'}
-          {record.completed_by_name
-            ? ` · ${canViewZa ? 'marked' : 'submitted'} by ${record.completed_by_name}`
-            : ''}
-          {record.completed_at ? ` on ${formatDateTime(record.completed_at)}` : ''}
+        <p className="text-[13px] leading-relaxed text-[var(--ink-2)]">
+          <strong>{canViewZa ? 'Complete' : 'Sent to Zoning Administrator'}</strong>
+          {record.completed_by_name ? ` by ${record.completed_by_name}` : ''}
+          {record.completed_at ? ` on ${formatDateTime(record.completed_at)}` : ''}.
+          {canViewZa ? '' : ' The Zoning Administrator records the decision next.'}
         </p>
       ) : null}
 
@@ -133,13 +162,13 @@ export function DraftBanner({ record, config, editors = [], notice, onReload, di
           title="The record changed while you were editing"
           action={
             <Button size="sm" variant="secondary" onClick={onReload} disabled={disabled}>
-              <RefreshCw size={13} /> Reload their changes
+              <RefreshCw size={13} /> Use their version
             </Button>
           }
         >
           {notice.by ? `${notice.by} updated ` : 'Another user updated '}
           {notice.fields?.length ? `${notice.fields.join(', ')}. ` : 'this record. '}
-          Autosave is paused so your typing is not overwritten. You can reload, or keep your values and save manually.
+          Saving is paused so your typing is not overwritten. Reload their version, or keep your own values.
         </Alert>
       ) : null}
     </div>

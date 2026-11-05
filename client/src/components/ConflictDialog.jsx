@@ -5,38 +5,40 @@ import { Alert, Button } from './ui.jsx'
 
 export default function ConflictDialog({ conflict, fieldLabels = {}, onClose, onReload, onKeepMine }) {
   const fields = (conflict?.conflicts || []).map((item) => fieldLabels[item.field] || item.field)
+  const person = conflict?.changedBy || 'another user'
   return (
     <Modal
       open={Boolean(conflict)}
       onClose={onClose}
-      title="This record was changed"
-      description={conflict ? `This record was changed by ${conflict.changedBy || 'another user'}.` : ''}
+      title="Someone else saved this record first"
+      description={`Your last change was not saved because ${person} changed the same part of the record.`}
       width="max-w-lg"
       footer={
         <>
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant="ghost" onClick={onClose}>
             Keep editing
           </Button>
           {onKeepMine ? (
             <Button variant="secondary" onClick={onKeepMine}>
-              <Save size={14} /> Keep mine
+              <Save size={14} /> Use my version
             </Button>
           ) : null}
           <Button variant="primary" onClick={onReload}>
-            <RefreshCw size={14} /> Keep theirs
+            <RefreshCw size={14} /> Use {person}’s version
           </Button>
         </>
       }
     >
       <div className="space-y-3">
         <Alert tone="warn">
-          {conflict?.changedBy || 'Another user'} saved a newer version
-          {conflict?.updatedAt ? ` on ${formatDateTime(conflict.updatedAt)}` : ''}. Your latest change was not saved.
+          {person} saved a newer version
+          {conflict?.updatedAt ? ` on ${formatDateTime(conflict.updatedAt)}` : ''}. Your typing is still in the form,
+          but it has not been saved.
         </Alert>
         {fields.length ? (
           <div>
             <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-3)]">
-              Fields changed by someone else
+              The part that was changed by someone else
             </p>
             <ul className="mt-1.5 space-y-1 text-[13.5px] text-[var(--ink-2)]">
               {fields.map((field) => (
@@ -46,12 +48,19 @@ export default function ConflictDialog({ conflict, fieldLabels = {}, onClose, on
                 </li>
               ))}
             </ul>
-            <p className="mt-2 text-[13px] leading-relaxed text-[var(--ink-3)]">
-              <strong>Keep theirs</strong> reloads the saved record and discards your unsaved values. <strong>Keep mine</strong>{' '}
-              loads their version and keeps your values in the form so you can save them deliberately.
-            </p>
+            <div className="mt-3 space-y-1.5 text-[13px] leading-relaxed text-[var(--ink-3)]">
+              <p>
+                <strong className="text-[var(--ink-2)]">Use {person}’s version</strong> loads what they saved and
+                discards your unsaved typing.
+              </p>
+              <p>
+                <strong className="text-[var(--ink-2)]">Use my version</strong> keeps your typing, loads their other
+                changes, and lets you save yours deliberately.
+              </p>
+            </div>
           </div>
         ) : null}
+        <p className="text-[12.5px] text-[var(--ink-3)]">Nobody’s work is lost until you choose.</p>
       </div>
     </Modal>
   )

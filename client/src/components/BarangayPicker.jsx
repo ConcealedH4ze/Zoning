@@ -20,6 +20,45 @@ const sortBarangays = (list) =>
     return byNumber || String(left.number).localeCompare(String(right.number))
   })
 
+/** Compare names ignoring "Brgy.", punctuation, case and spacing. */
+const normalizeName = (value) =>
+  lower(value)
+    .replace(/\bbrgy\.?\b/g, '')
+    .replace(/[^a-z0-9 ]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+function editDistance(a, b) {
+  const rows = Array.from({ length: a.length + 1 }, (_, index) => [index])
+  for (let column = 1; column <= b.length; column += 1) rows[0][column] = column
+  for (let row = 1; row <= a.length; row += 1) {
+    for (let column = 1; column <= b.length; column += 1) {
+      rows[row][column] = Math.min(
+        rows[row - 1][column] + 1,
+        rows[row][column - 1] + 1,
+        rows[row - 1][column - 1] + (a[row - 1] === b[column - 1] ? 0 : 1),
+      )
+    }
+  }
+  return rows[a.length][b.length]
+}
+
+/** A close existing name, so a typo does not become a second barangay. */
+function findSimilar(name, list) {
+  const target = normalizeName(name)
+  if (target.length < 3) return null
+  let best = null
+  for (const item of list) {
+    const candidate = normalizeName(item.name)
+    if (!candidate) continue
+    const distance = editDistance(target, candidate)
+    const close = distance <= 2 || candidate.startsWith(target) || target.startsWith(candidate)
+    if (!close) continue
+    if (!best || distance < best.distance) best = { barangay: item, distance }
+  }
+  return best?.barangay || null
+}
+
 function ManageBarangaysModal({ open, onClose, barangays, currentId, onSaved }) {
   const [editingId, setEditingId] = useState(null)
   const [draft, setDraft] = useState({ number: '', name: '' })
@@ -159,6 +198,9 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
   const [busy, setBusy] = useState(false)
   const [justCreated, setJustCreated] = useState(false)
   const [manageOpen, setManageOpen] = useState(false)
+  // A brand-new pair waits for an explicit confirmation instead of being
+  // created silently when focus leaves the field.
+  const [pending, setPending] = useState(null)
 
   const fieldsRef = useRef(null)
   const valueRef = useRef(String(value || ''))
@@ -184,6 +226,7 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
       setConflict(null)
       setLocalError('')
       setJustCreated(false)
+      setPending(null)
       onDirtyChange?.(false)
       return
     }
@@ -204,6 +247,7 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
     setConflict(null)
     setLocalError('')
     setJustCreated(false)
+    setPending(null)
     onSelect?.(String(barangay.id))
     notifyDirty(false)
   }
@@ -215,6 +259,7 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
     setConflict(null)
     setLocalError('')
     setJustCreated(false)
+    setPending(null)
     onSelect?.('')
     notifyDirty(false)
   }
@@ -311,13 +356,37 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
       return createOrUse(nextNumber, nextName)
     }
 
-    const promise = createOrUse(nextNumber, nextName)
-    resolvePromise.current = promise
-    try {
-      return await promise
-    } finally {
-      resolvePromise.current = null
-    }
+    // Ask before adding. The suggestion catches a misspelled existing name.
+    const suggestion = findSimilar(
+      nextName,
+      barangaysRef.current.filter((item) => cleanNumber(item.number) !== cleanNumber(nextNumber)),
+    )
+    setPending({ number: nextNumber, name: nextName, suggestion })
+    setSuggest('')
+    setConflict(null)
+    setLocalError('')
+    setJustCreated(false)
+    notifyDirty(true)
+    return { ok: false, message: 'Confirm the new barangay before saving.' }
+  }
+
+  const confirmPending = async () => {
+    const next = pending
+    if (!next) return { ok: false }
+    setPending(null)
+    return createOrUse(next.number, next.name)
+  }
+
+  const cancelPending = () => {
+    setPending(null)
+    notifyDirty(true)
+    const field = document.getElementById(`${idPrefix}_name`)
+    field?.focus()
+  }
+
+  const useSuggestion = (barangay) => {
+    setPending(null)
+    choose(barangay)
   }
 
   resolveRef.current = resolveLocation
@@ -354,6 +423,7 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
     setNumber(next)
     setSuggest('number')
     setConflict(null)
+    setPending(null)
     setLocalError('')
     setJustCreated(false)
     const match = barangaysRef.current.find((item) => cleanNumber(item.number) === cleanNumber(next))
@@ -368,6 +438,7 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
     setName(next)
     setSuggest('name')
     setConflict(null)
+    setPending(null)
     setLocalError('')
     setJustCreated(false)
     const match = barangaysRef.current.find((item) => lower(item.name) === lower(next))
@@ -459,7 +530,39 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
 
       <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0 flex-1">
-          {conflict ? (
+          {pending ? (
+            <Alert
+              tone="warn"
+              className="py-2"
+              title={`Add “Brgy. ${pending.number} – ${pending.name}” as a new barangay?`}
+              action={
+                <div className="flex flex-wrap gap-1.5">
+                  <Button size="sm" variant="primary" onClick={confirmPending} loading={busy}>
+                    Yes, add it
+                  </Button>
+                  <Button size="sm" variant="secondary" onClick={cancelPending} disabled={busy}>
+                    No, let me fix it
+                  </Button>
+                </div>
+              }
+            >
+              {pending.suggestion ? (
+                <span>
+                  Did you mean{' '}
+                  <button
+                    type="button"
+                    className="font-semibold underline underline-offset-2"
+                    onClick={() => useSuggestion(pending.suggestion)}
+                  >
+                    {labelFor(pending.suggestion)}
+                  </button>
+                  ?
+                </span>
+              ) : (
+                <span>It will be saved for everyone to use. A typo here becomes permanent.</span>
+              )}
+            </Alert>
+          ) : conflict ? (
             <Alert
               tone="warn"
               className="py-2"
@@ -474,7 +577,7 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
           ) : message ? (
             <p className="field-error">{message}</p>
           ) : newPair ? (
-            <p className="hint text-[var(--warn)]">New barangay, it will be added to the list.</p>
+            <p className="hint text-[var(--warn)]">New barangay — you will be asked to confirm it.</p>
           ) : justCreated ? (
             <p className="hint text-[var(--ok)]">New barangay added to the list.</p>
           ) : selected ? (
@@ -482,7 +585,7 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
               Saved as “{labelFor(selected)}”
             </p>
           ) : (
-            <p className="hint">Type a number and name; choose a suggestion or add a new pair.</p>
+            <p className="hint">Type a number and name, then confirm it before it is added.</p>
           )}
         </div>
         <button

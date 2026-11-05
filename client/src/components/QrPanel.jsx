@@ -4,7 +4,7 @@ import { Badge, SectionCard } from './ui.jsx'
 import { useToast } from '../lib/toast.jsx'
 import { downloadQrImage } from '../lib/qr.js'
 
-export default function QrPanel({ qr, docNo, moduleKey, recordId, draft = false, qrGenerationMode = 'on_complete' }) {
+export default function QrPanel({ qr, docNo, moduleKey, recordId, draft = false }) {
   const toast = useToast()
 
   const download = () => {
@@ -32,25 +32,12 @@ export default function QrPanel({ qr, docNo, moduleKey, recordId, draft = false,
     }
   }
 
-  if (draft && qrGenerationMode !== 'during_draft') {
-    return (
-      <SectionCard title="QR code" description="Available once the record is complete.">
-        <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--surface-2)] px-3.5 py-8 text-center">
-          <p className="text-[13.5px] font-medium text-[var(--ink-2)]">QR available once completed</p>
-          <p className="mx-auto mt-1 max-w-[34ch] text-[12.5px] leading-relaxed text-[var(--ink-3)]">
-            A QR code will automatically be generated once the Zoning Administrator completes this record.
-          </p>
-        </div>
-      </SectionCard>
-    )
-  }
-
   if (draft) {
     return (
       <SectionCard
         title="QR code"
         description="Draft locator. This code does not make the record valid."
-        actions={<Badge tone="warn">DRAFT</Badge>}
+        actions={<Badge tone="warn">Scans as Not valid yet</Badge>}
       >
         <div className="flex justify-center rounded-lg border border-[var(--warn-border)] bg-white p-3">
           {qr?.dataUrl ? (
@@ -78,7 +65,11 @@ export default function QrPanel({ qr, docNo, moduleKey, recordId, draft = false,
   }
 
   return (
-    <SectionCard title="QR code" description="Scan to open the staff verification page.">
+    <SectionCard
+      title="QR code"
+      description="Scan to open the staff verification page."
+      actions={<Badge tone="granted">Live</Badge>}
+    >
       <div className="flex justify-center rounded-lg border border-[var(--border)] bg-white p-3">
         {qr?.dataUrl ? (
           <img src={qr.dataUrl} alt={`QR code for ${docNo}`} className="h-[188px] w-[188px]" />

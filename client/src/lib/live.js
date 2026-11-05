@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from './api.js'
 
 const numericText = (value) => /^-?\d+(\.\d+)?$/.test(value.replace(/[,\s]/g, ''))
@@ -61,10 +61,15 @@ export function mergeRemoteFields(source, form, remoteForm) {
   return { form: next, dirty }
 }
 
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
 /**
  * Debounced field-level autosave. A new record is created as a draft the first
  * time it has enough identity to be listed; afterwards only changed fields are
  * sent to the merge endpoint.
+ *
+ * `flush()` saves whatever is still waiting, so a "Done" button never closes
+ * the form on top of an unsaved keystroke. It resolves to `{ ok, record }`.
  */
 export function useRecordAutosave({
   moduleKey,
@@ -82,9 +87,16 @@ export function useRecordAutosave({
   const latest = useRef({ recordId, source, payload, enabled })
   latest.current = { recordId, source, payload, enabled }
   const inFlight = useRef(false)
+  // A refused blank required field is not retried until the user changes it.
+  const blocked = useRef({})
+  const cancelledRef = useRef(false)
+  const saveRef = useRef(null)
+  const timerRef = useRef(null)
   const signature = JSON.stringify(payload)
 
   useEffect(() => {
+    cancelledRef.current = false
+    saveRef.current = null
     if (!enabled) return undefined
     if (!recordId) {
       const identity = (identityFields || ['doc_no', 'owner_name']).some((field) =>
@@ -97,74 +109,106 @@ export function useRecordAutosave({
     }
 
     setState((current) => ({ ...current, status: 'pending', message: '' }))
-    let cancelled = false
-    const timer = setTimeout(async () => {
-      if (inFlight.current) return
+
+    const save = async () => {
+      if (inFlight.current) return { ok: true, inFlight: true }
       const current = latest.current
-      if (!current.enabled) return
+      if (!current.enabled) return { ok: true }
       inFlight.current = true
       setState({ status: 'saving', at: null, message: '' })
       try {
         if (!current.recordId) {
-          const result = await api.post(`/${moduleKey}`, { ...current.payload, status: 'draft' })
-          if (cancelled) return
+          const result = await api.post(`/${moduleKey}`, current.payload)
+          if (cancelledRef.current) return { ok: true, record: result.record }
           onCreated?.(result.record)
           onSource?.(result.record)
           setState({ status: 'saved', at: new Date(), message: 'Draft started' })
-          return
+          return { ok: true, created: true, record: result.record }
         }
         const changes = buildFieldChanges(current.source, current.payload)
+        for (const [field, change] of Object.entries(changes)) {
+          if (Object.hasOwn(blocked.current, field) && valuesEqual(blocked.current[field], change.to)) {
+            delete changes[field]
+          } else {
+            delete blocked.current[field]
+          }
+        }
         if (!Object.keys(changes).length) {
           setState({ status: 'idle', at: null, message: '' })
-          return
+          return { ok: true }
         }
-        if (current.source?.status === 'complete' || !current.recordId) {
-          const result = await api.put(`/${moduleKey}/${current.recordId}`, {
-            ...current.payload,
-            version: current.source?.version,
-          })
-          if (!cancelled) {
-            onSource?.(result.record)
-            setState({ status: 'saved', at: new Date(), message: '' })
-          }
-          return
-        }
+        // Complete records autosave through the same field-level merge path.
         const result = await api.patch(`/${moduleKey}/${current.recordId}/merge`, {
           version: current.source?.version,
           changes,
         })
-        if (!cancelled) {
+        if (!cancelledRef.current) {
           onSource?.(result.record)
           setState({ status: 'saved', at: new Date(), message: '' })
         }
+        return { ok: true, record: result.record }
       } catch (error) {
-        if (cancelled) return
+        if (cancelledRef.current) return { ok: true }
         if (error.data?.code === 'field_conflicts' || error.data?.code === 'version_conflict') {
           setState({ status: 'conflict', at: null, message: error.message })
           onConflict?.(error.data)
-          return
+          return { ok: false, conflict: true }
         }
         if (error.data?.code === 'duplicate_doc_no') {
-          setState({ status: 'error', at: null, message: 'This number already exists' })
+          setState({ status: 'error', at: null, message: error.message || 'This number already exists' })
           onError?.(error)
-          return
+          return { ok: false }
+        }
+        if (error.data?.code === 'required_field_empty') {
+          const fields = error.data.missing_fields || Object.keys(error.data.fieldErrors || {})
+          for (const field of fields) blocked.current[field] = current.payload?.[field] ?? null
+          setState({ status: 'error', at: null, message: 'a needed field is empty' })
+          onError?.(error)
+          return { ok: false }
         }
         setState({ status: 'error', at: null, message: error.message || 'Autosave failed' })
         onError?.(error)
+        return { ok: false }
       } finally {
         inFlight.current = false
       }
+    }
+
+    saveRef.current = save
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null
+      save()
     }, 1800)
+
     return () => {
-      cancelled = true
-      clearTimeout(timer)
+      cancelledRef.current = true
+      if (timerRef.current) clearTimeout(timerRef.current)
+      timerRef.current = null
+      saveRef.current = null
     }
     // The serialized payload is the meaningful dependency; source and record
     // identifiers change as a consequence of a save and must not reschedule it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature, enabled, recordId])
 
-  return state
+  const flush = useCallback(async () => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+    // Let any save that is already talking to the server finish first.
+    for (let attempt = 0; attempt < 30 && inFlight.current; attempt += 1) await wait(100)
+    const save = saveRef.current
+    if (!save) return { ok: true }
+    let result = await save()
+    if (result?.inFlight) {
+      for (let attempt = 0; attempt < 30 && inFlight.current; attempt += 1) await wait(100)
+      result = await save()
+    }
+    return result || { ok: true }
+  }, [])
+
+  return { state, flush }
 }
 
 /** Presence heartbeat and silent record polling while a form is open. */

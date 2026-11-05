@@ -11,7 +11,6 @@ import { HttpError, parseId, wrap } from '../util.js'
 import {
   MODULES,
   activityFor,
-  completeRecord,
   createRecord,
   deleteRecord,
   getRecord,
@@ -19,7 +18,6 @@ import {
   listRecords,
   mergeRecord,
   redactRecord,
-  reopenRecord,
   updateRecord,
   zaHistory,
 } from '../modules.js'
@@ -32,11 +30,6 @@ const qrImageOptions = {
   margin: 1,
   width: 512,
   color: { dark: '#141414', light: '#ffffff' },
-}
-
-/** Drafts may have a QR code, but the code only locates the record. */
-export function earlyQrAllowed(record) {
-  return record?.status === 'draft' && record?.qr_generation_mode === 'during_draft'
 }
 
 async function qrFor(mod, record, req) {
@@ -57,7 +50,15 @@ async function qrFor(mod, record, req) {
 
   const owner = mod.key === 'zc' ? record.registered_owner : record.owner_name
   const date = mod.key === 'lc' ? record.doc_date : record.date_issued
-  const status = mod.key === 'lc' ? `Decision: ${record.decision}` : 'Status: Issued'
+  const isZa = req.user?.role === 'za'
+  const status =
+    mod.key === 'lc'
+      ? isZa
+        ? record.decision
+          ? `Decision: ${record.decision}`
+          : 'Awaiting decision'
+        : 'Status: Complete'
+      : 'Status: Issued'
   const content = [
     url,
     `${mod.label} No. ${record.doc_no}`,
@@ -211,14 +212,11 @@ export function recordRoutes(key) {
 
   router.get(
     '/:id/qr',
-    requireRole('za'),
     wrap(async (req, res) => {
       const id = parseId(req.params.id)
       const record = getRecord(key, id)
       if (!record) throw new HttpError(404, 'Record not found.')
-      if (record.status !== 'complete' && !earlyQrAllowed(record)) {
-        throw new HttpError(409, 'The QR code is available once the record is completed.', { code: 'draft' })
-      }
+      // Every record has a QR identity from its first save, drafts included.
       res.json(await qrFor(mod, record, req))
     }),
   )
@@ -236,15 +234,11 @@ export function recordRoutes(key) {
       const id = parseId(req.params.id)
       const record = getRecord(key, id)
       if (!record) throw new HttpError(404, 'Record not found.')
-      const canSeeZa = req.user.role === 'za'
       res.json({
         record: redactRecord(key, record, req.user),
         warnings: mod.warn(record),
         activity: activityFor(key, id, req.user),
-        qr:
-          canSeeZa && (record.status === 'complete' || earlyQrAllowed(record))
-            ? await qrFor(mod, record, req)
-            : null,
+        qr: await qrFor(mod, record, req),
       })
     }),
   )
@@ -273,22 +267,17 @@ export function recordRoutes(key) {
     }),
   )
 
-  router.post(
-    '/:id/complete',
-    wrap(async (req, res) => {
-      const id = parseId(req.params.id)
-      res.json(completeRecord(key, id, req.body || {}, req.user))
-    }),
-  )
-
-  router.post(
-    '/:id/reopen',
-    requireRole('za'),
-    wrap(async (req, res) => {
-      const id = parseId(req.params.id)
-      res.json(reopenRecord(key, id, req.body || {}, req.user))
-    }),
-  )
+  // Manual completion and reopening are gone: a record completes as soon as
+  // its required fields are valid, and a complete record never reverts.
+  // The routes stay for one release so an older client gets a clear answer.
+  for (const path of ['/:id/complete', '/:id/reopen']) {
+    router.post(path, (req, res) => {
+      res.status(410).json({
+        error: 'Manual completion and reopening have been removed. Records complete automatically.',
+        code: 'gone',
+      })
+    })
+  }
 
   router.delete(
     '/:id',

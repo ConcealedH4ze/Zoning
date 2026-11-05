@@ -1,6 +1,6 @@
 # OCPDC Zoning — City of Laoag
 
-Offline web system for encoding **Locational Clearances (LC)**, **Occupancy Permits (OP)** and **Zoning Certificates (ZC)**, with shared drafts and autosave, QR verification, ZA-only Decision, Remarks and QR controls, and Excel import/export.
+Offline web system for encoding **Locational Clearances (LC)**, **Occupancy Permits (OP)** and **Zoning Certificates (ZC)**, with shared drafts and autosave, automatic status and QR assignment, QR verification, ZA-only Decision and Remarks, a QR on every record, and Excel import/export.
 
 Built for a single office PC or small server on the LGU Laoag local network. No cloud services, no external CDNs; fonts, icons and scripts are all served from this machine.
 
@@ -11,14 +11,14 @@ Built for a single office PC or small server on the LGU Laoag local network. No 
 | Area | Details |
 | --- | --- |
 | Records | LC 2026, OP and ZC registries with search, date/classification/barangay filters, sorting and pagination. The Decision filter, Decision column and **Awaiting decision** tab are ZA-only |
-| Drafts | New records start as shared drafts, autosave after typing stops, show missing fields and last editor, and can be finished by any records user |
-| Forms | Single-column grouped forms, autofocus, Tab/Enter flow, field-level merge, presence banner, sticky save bar, 44px touch targets |
+| Drafts | New records start as shared drafts and autosave after typing stops. Status is never chosen: a record becomes complete as soon as its required fields are valid, and shows missing fields and last editor while it is still a draft. Completed records never revert to draft |
+| Forms | Single-column grouped forms, autofocus, Tab/Enter flow, field-level merge, presence banner, sticky status/autosave bar (no Save, Submit or Mark complete buttons), 44px touch targets |
 | Roles | **Administrator**, **IT Administrator**, **Encoder**, **Monitoring**, **Zoning Administrator (ZA)**. New users choose their own role at registration; an Administrator or IT Administrator can change it later. Several users can hold the ZA role |
 | ZA fields | LC **Decision**, LC/ZC **Remarks** and OP **ZA Comment** are **enforced on the server**. For Encoders and Monitoring the fields do not exist: they are not shown, not returned by the API, not searchable, not filterable and not exported. Every ZA change is audited with old value, new value, user and timestamp |
 | Accounts | Registration with Admin approval, approve/disable/reset password, forced password change after a reset, self-service password change, idle session timeout |
 | Document numbers | Free-form, unique per module, case-insensitive with trimmed spaces, with a link to the conflicting record and a last-used hint |
 | Concurrency | Required version numbers plus field-level merge; two people editing different fields both succeed, while the same field prompts a keep-mine/keep-theirs conflict |
-| QR | **ZA-only.** The generation preference, the QR itself, PNG download, copy and the printable 90 × 55 mm label are unavailable to every other role. Public `/verify` keeps printed labels working |
+| QR | **Available to every record role.** Every record gets its QR automatically at first save. Encoder, Monitoring and ZA can view the code, download the PNG, copy it and print the 90 × 55 mm label. The code is stable — it encodes the verification link and does not change when fields are edited. Public `/verify` keeps printed labels working |
 | Verification | LAN-only page showing document no., owner, date and status. No payment or internal remarks |
 | Collections | Read-only total collection footer on filtered LC tables, and a summary line in exports |
 | Excel | Export `.xlsx`/CSV in the original column order; import `.xlsx` with sheet choice, column mapping preview and duplicate check |
@@ -95,23 +95,24 @@ No barangays are pre-loaded. The first LC or ZC that needs a barangay adds it in
 
 | Role | Can do |
 | --- | --- |
-| Encoder | Create and edit drafts and records, **submit** them to ZA, and discard their own drafts. Never sees or edits ZA fields or QR controls. Cannot export/import |
-| Monitoring | Everything an Encoder can, plus the dashboard and `.xlsx`/CSV export (without the ZA columns). Never sees or edits ZA fields or QR controls. Cannot import |
-| Zoning Administrator | Everything a records user can, plus the LC Decision, LC/ZC Remarks, OP ZA Comment, all QR controls, the Awaiting decision filter, QR history, reopen, import, delete any record, and the zoning classifications list in Settings |
+| Encoder | Create and edit drafts and records. A record becomes **Submitted** to ZA automatically once its required fields are valid; discard their own drafts. Never sees or edits ZA fields. Cannot export/import |
+| Monitoring | Everything an Encoder can, plus the dashboard and `.xlsx`/CSV export (without the ZA columns). Never sees or edits ZA fields. Cannot import |
+| Zoning Administrator | Everything a records user can, plus the LC Decision, LC/ZC Remarks, OP ZA Comment, the Awaiting decision filter, QR history, import, delete any record, and the zoning classifications list in Settings |
 | Administrator | Approve users, change roles, reset passwords, backups, classifications. **No access to zoning records, drafts, exports, imports, the record dashboard or barangays** |
 | IT Administrator | Approve and disable accounts, reset passwords, change roles (including granting Administrator), the system audit log and database backups, but **not** the zoning classifications in Settings. **No access to zoning records, drafts, exports, imports, the record dashboard or barangays** |
 
-Only the ZA can import, generate QR codes, print labels and delete completed records. Only Monitoring and the ZA can export, and Monitoring's export omits every ZA column. Admin manages the system but is deliberately excluded from record endpoints, so IT cannot browse zoning data through the app. The server enforces this, not just the sidebar.
+Only the ZA can import and delete completed records. Every record role can view QR codes and print labels. QR codes are assigned automatically; there is no button to generate one. Only Monitoring and the ZA can export, and Monitoring's export omits every ZA column. Admin manages the system but is deliberately excluded from record endpoints, so IT cannot browse zoning data through the app. The server enforces this, not just the sidebar.
 
 ### Drafts and completion
 
 - A new LC/OP/ZC starts as a **draft**. Entering a document number or the owner name is enough to start it.
 - Drafts autosave about two seconds after typing stops. Anyone with record access can open the same draft; the header shows who started it, who last edited it, and which required fields are still missing.
-- The **QR code generation** preference (**When completed** by default, or **During drafting**) is shown only to ZA. It is saved with the record and is preserved when other roles edit the record.
-- **Mark complete** (ZA) and **Submit** (Encoder, Monitoring) run the same full validation and store the same `complete` status. A decision is **not** required: ZA records it after submission. The button label, registry tab and status chip say **Submitted** for non-ZA roles and **Complete** for ZA.
-- An LC completes without a decision, but `/verify` keeps showing **Not valid yet** until ZA records the decision. Once a decision is set, the same QR shows **Valid document**.
+- **Status is automatic.** A record becomes `complete` as soon as every required field is valid. The user never chooses it, and there are **no Save draft, Submit or Mark complete buttons** in the form footer. The footer shows the status chip, the save indicator and Back/Close only.
+- When the last required field is saved the status changes in the same response, with one quiet toast: “All required fields filled. Submitted to ZA.” (ZA sees “Record complete.”). The registry tab and status chip say **Submitted** for Encoder and Monitoring and **Complete** for ZA.
+- **Complete records are sticky.** Once complete, a record never silently reverts to draft. If an edit would blank a required field, the server refuses it with `required_field_empty`, the typed value stays in the form with an inline “Required” message, and the record keeps its saved value and status. There is no Reopen action.
+- LC completion does **not** require a decision: ZA records it after submission. An LC completes without one, but `/verify` keeps showing **Not valid yet** until ZA records the decision. Once a decision is set, the same QR shows **Valid document**.
 - ZA forms have a light protected-editing guard: a non-ZA field that already had a saved value is view-only until ZA confirms **Edit** in a small popover. The confirmation can be set to **Don’t remind me this session** (kept in the browser tab, cleared at logout or after 30 idle minutes). Empty fields and anything typed in the current visit stay editable; ZA-only fields are never locked.
-- Completed records can still be edited, with audit entries. The ZA can **Reopen** a completed record, which returns it to draft and invalidates the QR until it is completed again.
+- Completed records can still be edited, with audit entries, and those edits autosave through the same field-level merge and conflict flow as drafts.
 - Collections, dashboard counts and default exports use complete records only. Export has an **Include drafts** option, which adds a Status column.
 - A stale save returns a field-level conflict. **Keep theirs** reloads the server version; **Keep mine** keeps your values in the form so you can save deliberately.
 
@@ -129,9 +130,9 @@ Choosing an LC in the Occupancy Permit form fills the owner, LC approval date, p
 
 ### QR and verification
 
-For ZA, a completed record’s detail page shows the QR code. **PNG** downloads the image, **Copy** copies the payload, **Print label** opens a 90 × 55 mm card with the QR, document number and “OCPDC Zoning”. Encoder and Monitoring detail pages have no QR panel and no print action, and `/print` sends them back to the registry.
+**Every record gets its QR automatically at first save**, drafts included. There is no generation button and no preference to choose. The code is stable: it encodes the verification link for the record’s internal ID, so editing fields or renumbering the document never changes the printed code. What changes is what sits behind the link — the `/verify` result and the label’s text and status badge.
 
-Drafts follow their **QR code generation** preference. With **When completed**, the detail page shows “QR available once completed” and no label can be printed. With **During drafting**, the saved draft shows a DRAFT-badged QR preview, a **Download PNG** action and a **Print draft label** action; the draft label carries a prominent `DRAFT — NOT VALID` watermark and status so it cannot be mistaken for an official label. A QR code only locates the record; it never makes a draft valid.
+The detail page shows the live QR panel to Encoder, Monitoring and ZA, with a status badge (**Scans as Not valid yet** for a draft, **Live** for a complete record), **PNG** download, **Copy** and **Print label**. A draft label keeps the 90 × 55 mm size and carries a prominent `DRAFT — NOT VALID` watermark and badge. For non-ZA users the QR summary and label omit the LC Decision; the code still points at the same verification page.
 
 Scanning opens `/verify/<module>/<id>`. The page is read-only, shows the document number, owner, date and status with a **Valid** badge, and hides payments and internal remarks. A draft, and an LC that is complete but has no decision yet, always show **Not valid yet** without record details. The page is restricted to private/LAN addresses by the server.
 
@@ -142,6 +143,21 @@ Scanning opens `/verify/<module>/<id>`. The page is read-only, shows the documen
 **Import** accepts `.xlsx` (use *Save As → Excel Workbook* for old `.xls` files), lets you choose the worksheet and map each field to a column, shows a preview and duplicate report by document number, then imports only the rows you confirm. Rows with missing required fields are imported as **drafts** so the team can finish them later. ZA-only columns are never offered to non-ZA importers. A barangay number and name that are not yet on file are created during import; the preview reports how many will be added.
 
 ---
+
+### Reading comfort and plain language
+
+The interface is written for staff who are more at home with paper and Excel than with web forms.
+
+- **Text size** — A / A+ / A++ at the bottom of the left menu enlarges the whole interface, and the choice is remembered for that account on that computer. A high-contrast switch sits beside it.
+- **Done button** — the primary button in the form footer saves anything still waiting and closes the form with “Everything is saved.” Autosave is unchanged; Done only gives the end-of-form confirmation people expect.
+- **Saved indicator** — the footer says “All changes saved at 10:42 AM” in plain words, and changes to a red “Not saved” message when the server cannot be reached.
+- **Status words** — “Not finished yet” is a draft, “Sent to ZA” means the encoder's work is done and the Zoning Administrator records the decision next, and “Complete” means the ZA has finished it. The yellow banner lists “3 things still to fill in” and each item jumps to its field.
+- **Required after completion** — blanking a needed field on a complete record explains that the field cannot be emptied because the record is already finished, instead of only saying “Required”.
+- **Barangay safety** — a new number/name pair is added only after “Yes, add it”, with a “Did you mean …?” suggestion when the name is close to an existing barangay.
+- **Session warning** — the last two idle minutes show “You'll be signed out in 1 minute 43 seconds” with a **Stay signed in** button.
+- **Login help** — the password has a show/hide eye, the username can be remembered on that computer, and the page explains that a forgotten password is reset by the Administrator.
+- **Help** — a `?` beside field labels gives an example, and **Help & cheat sheet** in the left menu opens a printable one-page desk guide.
+- **Printing** — each record has **Print summary** for a one-page paper-style copy, and complete records have **Copy as new** to prefill a fresh record from an old one.
 
 ## 5. Backups and restore
 
@@ -180,12 +196,12 @@ The test runner starts its own server on a random port with a temporary database
 
 - Admin `403` on every record, QR, export, import and dashboard route;
 - ZA-field redaction on every route for Encoder and Monitoring, rejection of their writes, and acceptance for the ZA;
-- a non-ZA full PUT that omits the ZA fields, leaving the stored Decision, Remarks and QR preference intact;
-- ZA-only QR access, Decision filter/sort, export columns, and dashboard Granted/Denied plus `awaitingDecision`;
+- a non-ZA full PUT that omits the ZA fields, leaving the stored Decision and Remarks intact;
+- QR access for every record role (Admin `403`), Decision filter/sort, export columns, and dashboard Granted/Denied plus `awaitingDecision`;
 - LC completion without a decision, and `/verify` reporting **Not valid yet** until ZA sets one;
 - inline barangay create/reuse/rename, Admin exclusion, audit rows, and import auto-creation with preview counts;
 - draft save, missing-field reporting, completion, duplicate numbers and blank-number drafts;
-- the QR generation preference: defaults, persistence, invalid values, early QR for drafts, Admin denial, draft verification, completion/reopen and stable QR identity;
+- automatic QR assignment at first save, a stable image after renumbering, QR access for every record role, draft verification, and derived-complete plus sticky-complete for every module;
 - field-level merge for independent edits, same-field conflicts and ZC area rows;
 - required version, draft exclusion from collections/dashboard/export/verify, export/import roles;
 - forced password change after an Admin reset and its audit entry;

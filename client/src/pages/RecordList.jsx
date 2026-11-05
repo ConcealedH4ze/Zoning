@@ -10,6 +10,7 @@ import {
   Plus,
   Search,
   ScrollText,
+  SlidersHorizontal,
   Upload,
   X,
 } from 'lucide-react'
@@ -29,8 +30,8 @@ function DraftMeta({ row }) {
   if (missing === 0) {
     return (
       <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--ink-3)]">
-        <span className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 font-medium text-[var(--accent)]">
-          Submitted to ZA
+        <span className="rounded-full bg-[var(--warn-soft)] px-1.5 py-0.5 font-medium text-[var(--warn)]">
+          Not finished yet
         </span>
         {row.updated_by_name ? <span>by {row.updated_by_name}</span> : null}
       </span>
@@ -39,7 +40,7 @@ function DraftMeta({ row }) {
   return (
     <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--ink-3)]">
       <span className="rounded-full bg-[var(--warn-soft)] px-1.5 py-0.5 font-medium text-[var(--warn)]">
-        Missing {missing}
+        {missing} {missing === 1 ? 'thing' : 'things'} still to fill in
       </span>
       {row.updated_by_name ? <span>edited by {row.updated_by_name}</span> : null}
     </span>
@@ -91,6 +92,7 @@ export default function RecordList({ moduleKey }) {
   const [lookups, setLookups] = useState({ barangays: [], classifications: [] })
   const [reloadKey, setReloadKey] = useState(0)
   const [importOpen, setImportOpen] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
   const hasData = useRef(false)
 
   useEffect(() => {
@@ -179,6 +181,8 @@ export default function RecordList({ moduleKey }) {
   }
 
   const activeFilters = Object.entries(filters).some(([, value]) => value !== '')
+  // The simple search box is always visible; everything else is tucked away.
+  const advancedCount = Object.entries(filters).filter(([key, value]) => key !== 'q' && value !== '').length
 
   const resetFilters = () => {
     setFilters(emptyFilters)
@@ -379,8 +383,8 @@ export default function RecordList({ moduleKey }) {
   const summary = data?.summary || { count: 0, draftCount: 0, completeCount: 0, totalCollection: 0 }
   const views = [
     ['all', 'All', summary.count],
-    ['drafts', canViewZa ? 'Drafts / Submissions' : 'Drafts', summary.draftCount],
-    ['complete', 'Complete', summary.completeCount],
+    ['drafts', 'Not finished', summary.draftCount],
+    ['complete', canViewZa ? 'Complete' : 'Sent to ZA', summary.completeCount],
     ...(canViewZa && config.decisionField
       ? [['awaiting', 'Awaiting decision', summary.awaitingDecision ?? 0]]
       : []),
@@ -433,18 +437,18 @@ export default function RecordList({ moduleKey }) {
 
       <div className="card mb-4 p-3">
         <div className="flex flex-wrap items-end gap-2">
-          <div className="min-w-[220px] flex-1">
-            <label className="mb-1 block text-[11.5px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="search">
-              Search
+          <div className="min-w-[260px] flex-1">
+            <label className="mb-1 block text-[13px] font-semibold text-[var(--ink-2)]" htmlFor="search">
+              Find a record by number or owner name
             </label>
             <div className="relative">
-              <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ink-3)]" />
+              <Search size={18} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ink-3)]" />
               <input
                 id="search"
-                className="input input-sm pl-9"
+                className="input h-12 pl-11 text-[16px]"
                 value={filters.q}
                 onChange={(event) => updateFilter('q', event.target.value)}
-                placeholder="Document no., owner, lot no.…"
+                placeholder="Type a number or a name…"
               />
               {filters.q ? (
                 <button
@@ -453,12 +457,33 @@ export default function RecordList({ moduleKey }) {
                   onClick={() => updateFilter('q', '')}
                   aria-label="Clear search"
                 >
-                  <X size={13} />
+                  <X size={14} />
                 </button>
               ) : null}
             </div>
           </div>
 
+          <Button
+            variant="secondary"
+            className="h-12"
+            onClick={() => setMoreOpen((current) => !current)}
+            aria-expanded={moreOpen}
+            aria-controls="more-filters"
+          >
+            <SlidersHorizontal size={15} /> More options
+            {advancedCount ? (
+              <span className="rounded-full bg-[var(--accent-soft)] px-1.5 text-[12px] font-semibold text-[var(--accent)]">
+                {advancedCount}
+              </span>
+            ) : null}
+          </Button>
+        </div>
+
+        {moreOpen ? (
+          <div
+            id="more-filters"
+            className="mt-3 flex flex-wrap items-end gap-2 border-t border-[var(--border)] pt-3"
+          >
           <div>
             <label className="mb-1 block text-[11.5px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="from">
               From
@@ -546,10 +571,11 @@ export default function RecordList({ moduleKey }) {
 
           {activeFilters ? (
             <Button variant="ghost" size="sm" onClick={resetFilters} className="text-[var(--ink-3)]">
-              <X size={13} /> Reset
+              <X size={13} /> Reset all filters
             </Button>
           ) : null}
-        </div>
+          </div>
+        ) : null}
       </div>
 
       <div className="card overflow-hidden">

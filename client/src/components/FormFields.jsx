@@ -88,7 +88,30 @@ export function DecisionToggle({ value, onChange }) {
   )
 }
 
-export function DocField({ modulePath, label, value, onChange, error, lastDocNo, duplicate, autoFocus = true }) {
+/** The next number in the same shape as the last one, e.g. LC-2026-0411 → LC-2026-0412. */
+export function suggestNextDocNo(lastDocNo) {
+  const text = String(lastDocNo ?? '').trim()
+  if (!text) return ''
+  const match = text.match(/^(.*?)(\d+)(\D*)$/)
+  if (!match) return ''
+  const [, prefix, digits, suffix] = match
+  if (digits.length > 12) return ''
+  const next = String(Number(digits) + 1).padStart(digits.length, '0')
+  return `${prefix}${next}${suffix}`
+}
+
+export function DocField({
+  modulePath,
+  label,
+  value,
+  onChange,
+  error,
+  lastDocNo,
+  duplicate,
+  autoFocus = true,
+  help,
+}) {
+  const next = !value ? suggestNextDocNo(lastDocNo) : ''
   return (
     <>
       <Field
@@ -96,7 +119,8 @@ export function DocField({ modulePath, label, value, onChange, error, lastDocNo,
         htmlFor="doc_no"
         required
         error={error}
-        hint={lastDocNo ? `Last used number: ${lastDocNo}` : 'Numbers are free-form but must be unique in this module.'}
+        help={help || 'The number printed on the document. Numbers must be unique in this registry.'}
+        hint={lastDocNo ? undefined : 'Numbers are free-form but must be unique in this module.'}
       >
         <Input
           id="doc_no"
@@ -108,6 +132,25 @@ export function DocField({ modulePath, label, value, onChange, error, lastDocNo,
           placeholder="e.g. 2026-001"
         />
       </Field>
+      {lastDocNo ? (
+        <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-[var(--ink-3)]">
+          <span>
+            Last number used: <strong className="text-[var(--ink-2)]">{lastDocNo}</strong>
+          </span>
+          {next ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                className="font-medium text-[var(--accent)] underline underline-offset-2 hover:no-underline"
+                onClick={() => onChange(next)}
+              >
+                Use next number {next}
+              </button>
+            </>
+          ) : null}
+        </p>
+      ) : null}
       {duplicate ? (
         <Alert tone="danger" className="mt-2">
           This number already exists.{' '}

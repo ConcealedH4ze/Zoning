@@ -1,20 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Link2 } from 'lucide-react'
-import { opDraftSchema, opSchema, fieldErrorsFrom } from '@shared/schemas.js'
 import { api } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
 import { useToast } from '../lib/toast.jsx'
 import { MODULES } from '../modules.js'
 import { formatDate, todayISO } from '../lib/format.js'
 import { mergeRemoteFields, useRecordAutosave, useRecordLive } from '../lib/live.js'
-import { Alert, Button, Field, Input, SkeletonBlock, Textarea } from '../components/ui.jsx'
+import { Alert, Button, Field, Input, SkeletonBlock, StatusBadge, Textarea } from '../components/ui.jsx'
 import { DocField, MoneyInput } from '../components/FormFields.jsx'
 import FormLayout, { FormSection } from '../components/FormLayout.jsx'
 import LcPicker from '../components/LcPicker.jsx'
 import ConflictDialog from '../components/ConflictDialog.jsx'
 import { ZaFieldLock, ZaFieldLockProvider, useZaFieldLock } from '../components/ZaFieldLock.jsx'
-import { AutosaveStatus, DraftBanner } from '../components/DraftStatus.jsx'
+import { AutosaveStatus, DraftBanner, REQUIRED_FINISHED_MESSAGE } from '../components/DraftStatus.jsx'
 
 const config = MODULES.op
 
@@ -47,7 +46,6 @@ const emptyForm = () => ({
   or_date: '',
   amount_paid: '',
   za_comment: '',
-  qr_generation_mode: 'on_complete',
 })
 
 function toForm(record, duplicate = false) {
@@ -66,7 +64,6 @@ function toForm(record, duplicate = false) {
     amount_paid:
       record.amount_paid !== null && record.amount_paid !== undefined ? Number(record.amount_paid).toFixed(2) : '',
     za_comment: duplicate ? '' : record.za_comment || '',
-    qr_generation_mode: duplicate ? 'on_complete' : record.qr_generation_mode || 'on_complete',
   }
 }
 
@@ -94,7 +91,6 @@ export default function OPForm() {
   const [source, setSource] = useState(null)
   const [lastDocNo, setLastDocNo] = useState(null)
   const [loading, setLoading] = useState(Boolean(id || duplicateId))
-  const [saving, setSaving] = useState('')
   const [errors, setErrors] = useState({})
   const [duplicate, setDuplicate] = useState(null)
   const [conflict, setConflict] = useState(null)
@@ -243,19 +239,32 @@ export default function OPForm() {
   const editors = useRecordLive({
     moduleKey: 'op',
     recordId,
-    enabled: Boolean(recordId) && !saving && source?.status === 'draft',
+    enabled: Boolean(recordId),
     source,
     onRemote: applyRemote,
   })
 
-  const autosave = useRecordAutosave({
+  const handleSource = (record) => {
+    const previous = sourceRef.current
+    setSource(record)
+    if (record.status === 'complete' && previous?.status !== 'complete') {
+      toast(
+        canViewZa
+          ? 'All needed fields are filled. This record is complete.'
+          : 'All needed fields are filled. Sent to the Zoning Administrator.',
+        'info',
+      )
+    }
+  }
+
+  const { state: autosave, flush } = useRecordAutosave({
     moduleKey: 'op',
     recordId,
     source,
     payload,
-    enabled: Boolean(autosaveEnabled) && !saving,
+    enabled: Boolean(autosaveEnabled),
     identityFields: ['doc_no', 'owner_name'],
-    onSource: setSource,
+    onSource: handleSource,
     onCreated: (record) => {
       setRecordId(record.id)
       setSource(record)
@@ -270,6 +279,24 @@ export default function OPForm() {
         setDuplicate(error.data)
         setErrors({ doc_no: 'This number already exists.' })
         setAutosaveEnabled(false)
+        return
+      }
+      if (error.data?.code === 'required_field_empty') {
+        const fields = error.data.missing_fields || Object.keys(error.data.fieldErrors || {})
+        const nextErrors = {}
+        for (const field of fields) nextErrors[field] = REQUIRED_FINISHED_MESSAGE
+        setErrors(nextErrors)
+        focusFirst(nextErrors)
+        return
+      }
+      if (error.data?.fieldErrors) {
+        const nextErrors = {}
+        for (const [field, message] of Object.entries(error.data.fieldErrors)) {
+          nextErrors[field] =
+            message === 'Required' ? 'This is needed to finish the record. Please fill it in.' : message
+        }
+        setErrors(nextErrors)
+        focusFirst(nextErrors)
       }
     },
   })
@@ -305,65 +332,29 @@ export default function OPForm() {
     }
   }
 
-  const submit = async (mode = 'draft') => {
-    setErrors({})
-    setDuplicate(null)
-    const submission = stripZa(payload)
-    const completing = mode === 'complete' || mode === 'save-complete'
-    const parsed = (completing ? opSchema : opDraftSchema).safeParse(submission)
-    if (!parsed.success) {
-      const next = fieldErrorsFrom(parsed.error)
-      setErrors(next)
-      toast(completing ? 'Complete the highlighted fields first.' : 'Check the highlighted fields.', 'error')
-      focusFirst(next)
+  // A finishing step that saves pending changes before it closes the form.
+  const done = async () => {
+    if (!autosaveEnabled) {
+      toast('Resolve the message above before finishing.', 'error')
       return
     }
-    setSaving(mode)
-    setAutosaveEnabled(false)
-    try {
-      let result
-      if (!recordId) {
-        const targetStatus = canViewZa && mode === 'complete' ? 'complete' : 'draft'
-        result = await api.post('/op', { ...stripZa(parsed.data), status: targetStatus })
-      } else if (canViewZa && mode === 'complete') {
-        result = await api.post(`/op/${recordId}/complete`, { ...stripZa(parsed.data), version: source?.version })
-      } else {
-        result = await api.put(`/op/${recordId}`, { ...stripZa(parsed.data), version: source?.version })
-      }
-      toast(
-        mode === 'complete'
-          ? canViewZa
-            ? 'Occupancy Permit marked complete.'
-            : 'Submitted to Zoning Administrator.'
-          : mode === 'save-complete'
-            ? 'Occupancy Permit saved.'
-            : 'Draft saved.',
-      )
-      navigate(`/op/${result.record.id}`, { replace: true })
-    } catch (error) {
-      if (error.data?.code === 'version_conflict' || error.data?.code === 'field_conflicts') {
-        setConflict(error.data)
-        return
-      }
-      if (error.data?.code === 'duplicate_doc_no') {
-        setDuplicate(error.data)
-        setErrors({ doc_no: 'This number already exists.' })
-        return
-      }
-      if (error.data?.fieldErrors) {
-        setErrors(error.data.fieldErrors)
-        focusFirst(error.data.fieldErrors)
-      }
-      toast(error.message, 'error')
-    } finally {
-      setSaving('')
+    const saved = await flush()
+    if (!saved?.ok) {
+      toast('Some changes are not saved yet. Check the message in the footer.', 'error')
+      return
     }
+    const targetId = saved.record?.id || recordId
+    toast('Everything is saved.')
+    navigate(targetId ? `/op/${targetId}` : '/op')
   }
 
   const linked = !form.manual_override
   const savedLc = Boolean(source && (source.lc_id || source.lc_no))
   const isComplete = source?.status === 'complete'
-  const defaultMode = isComplete ? 'save-complete' : 'draft'
+  const softWarnings = []
+  if (form.date_issued && form.date_issued > todayISO()) {
+    softWarnings.push('The issue date is in the future. Please check the year.')
+  }
 
   if (loading) {
     return (
@@ -398,7 +389,6 @@ export default function OPForm() {
               editors={editors}
               notice={liveNotice}
               onReload={reload}
-              disabled={Boolean(saving)}
               canViewZa={canViewZa}
             />
             {!source ? (
@@ -408,42 +398,23 @@ export default function OPForm() {
             ) : null}
           </>
         }
-        onSubmit={(event) => {
-          event.preventDefault()
-          submit(defaultMode)
-        }}
+        onSubmit={(event) => event.preventDefault()}
         footer={
           <>
-            <div className="min-w-0">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <StatusBadge
+                status={source?.status || 'draft'}
+                label={isComplete ? (canViewZa ? 'Complete' : 'Sent to ZA') : 'Not finished yet'}
+              />
               <AutosaveStatus state={autosave} disabled={!autosaveEnabled} />
             </div>
             <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
-              {!canViewZa && !isComplete ? (
-                <p className="w-full text-right text-[12px] leading-relaxed text-[var(--ink-3)]">
-                  Sends this to Zoning Administrator for review and completion.
-                </p>
-              ) : null}
-              <Button
-                variant="secondary"
-                onClick={() => navigate(recordId ? `/op/${recordId}` : '/op')}
-                disabled={Boolean(saving)}
-              >
-                Cancel
+              <Button variant="secondary" onClick={() => navigate(recordId ? `/op/${recordId}` : '/op')}>
+                Close
               </Button>
-              {isComplete ? (
-                <Button variant="primary" onClick={() => submit('save-complete')} loading={saving === 'save-complete'}>
-                  Save changes
-                </Button>
-              ) : (
-                <>
-                  <Button variant="secondary" onClick={() => submit('draft')} loading={saving === 'draft'}>
-                    Save draft
-                  </Button>
-                  <Button variant="primary" onClick={() => submit('complete')} loading={saving === 'complete'}>
-                    {canViewZa ? 'Mark complete' : 'Submit to ZA'}
-                  </Button>
-                </>
-              )}
+              <Button variant="primary" onClick={done}>
+                Done
+              </Button>
             </div>
           </>
         }
@@ -460,7 +431,13 @@ export default function OPForm() {
               duplicate={duplicate}
             />
           </ZaFieldLock>
-          <Field label="Date Issued" htmlFor="date_issued" required error={errors.date_issued}>
+          <Field
+            label="Date Issued"
+            htmlFor="date_issued"
+            required
+            error={errors.date_issued}
+            help="The date the permit was issued, e.g. 05 Nov 2026."
+          >
             <ZaFieldLock field="date_issued" label="Date Issued">
               <Input
                 id="date_issued"
@@ -471,7 +448,13 @@ export default function OPForm() {
               />
             </ZaFieldLock>
           </Field>
-          <Field label="Name of Owner" htmlFor="owner_name" required error={errors.owner_name}>
+          <Field
+            label="Name of Owner"
+            htmlFor="owner_name"
+            required
+            error={errors.owner_name}
+            help="The full name written on the permit, e.g. Juan Dela Cruz."
+          >
             <ZaFieldLock field="owner_name" label="Name of Owner">
               <Input
                 id="owner_name"
@@ -509,6 +492,7 @@ export default function OPForm() {
               label="Locational Clearance No."
               error={errors.lc_no || errors.lc_id}
               hint="Search by LC number or owner name. Only complete LCs are listed."
+              help="Link the approved Locational Clearance this permit belongs to. Only finished LCs are listed."
             >
               <ZaFieldLock field="lc_id" label="Locational Clearance No." saved={savedLc}>
                 <LcPicker
@@ -601,12 +585,22 @@ export default function OPForm() {
 
         <FormSection title="Payment" description="Official receipt details for the permit fees.">
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="OR No." htmlFor="or_no" error={errors.or_no}>
+            <Field
+              label="OR No."
+              htmlFor="or_no"
+              error={errors.or_no}
+              help="The official receipt number for the fee paid."
+            >
               <ZaFieldLock field="or_no" label="OR No.">
                 <Input id="or_no" value={form.or_no} onChange={(event) => update('or_no', event.target.value)} />
               </ZaFieldLock>
             </Field>
-            <Field label="OR Date" htmlFor="or_date" error={errors.or_date}>
+            <Field
+              label="OR Date"
+              htmlFor="or_date"
+              error={errors.or_date}
+              help="The date written on the official receipt."
+            >
               <ZaFieldLock field="or_date" label="OR Date">
                 <Input
                   id="or_date"
@@ -618,7 +612,12 @@ export default function OPForm() {
               </ZaFieldLock>
             </Field>
           </div>
-          <Field label="Amount Paid" htmlFor="amount_paid" error={errors.amount_paid}>
+          <Field
+            label="Amount Paid"
+            htmlFor="amount_paid"
+            error={errors.amount_paid}
+            help="The amount collected in pesos, e.g. 1500.00."
+          >
             <ZaFieldLock field="amount_paid" label="Amount Paid">
               <MoneyInput
                 id="amount_paid"
@@ -640,6 +639,17 @@ export default function OPForm() {
               />
             </Field>
           </FormSection>
+        ) : null}
+
+        {softWarnings.length ? (
+          <Alert tone="warn" title="Please check these numbers">
+            <ul className="list-disc space-y-1 pl-4">
+              {softWarnings.map((warning) => (
+                <li key={warning}>{warning}</li>
+              ))}
+            </ul>
+            <p className="mt-1.5 text-[12.5px]">You can still save. These are reminders, not blocks.</p>
+          </Alert>
         ) : null}
 
         {Object.values(errors).some(Boolean) ? (

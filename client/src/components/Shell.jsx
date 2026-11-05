@@ -4,7 +4,9 @@ import {
   Building2,
   ChevronLeft,
   ChevronRight,
+  Contrast,
   FileText,
+  HelpCircle,
   KeyRound,
   LayoutDashboard,
   LogOut,
@@ -19,6 +21,7 @@ import {
 } from 'lucide-react'
 import { useAuth } from '../lib/auth.jsx'
 import { useTheme } from '../lib/theme.jsx'
+import { TEXT_SIZES, useDisplay } from '../lib/display.jsx'
 import { cx, initials } from '../lib/format.js'
 import { ChangePasswordDialog } from './ChangePassword.jsx'
 
@@ -69,6 +72,12 @@ const adminWorkspace = [{ to: '/admin', label: 'Admin home', icon: LayoutDashboa
 function SidebarContent({ onNavigate, onChangePassword, collapsed = false, onToggleCollapse }) {
   const { user, logout } = useAuth()
   const { dark, toggle } = useTheme()
+  const { textSize, setTextSize, contrast, toggleContrast } = useDisplay()
+  const textSizeIndex = Math.max(
+    0,
+    TEXT_SIZES.findIndex((item) => item.value === textSize),
+  )
+  const nextTextSize = TEXT_SIZES[(textSizeIndex + 1) % TEXT_SIZES.length]
   const workspace = user?.permissions?.canViewRecords ? recordWorkspace : adminWorkspace
   const itemProps = (label) => (collapsed ? { title: label, 'aria-label': label } : {})
   const hasAdminLinks = Boolean(
@@ -131,6 +140,18 @@ function SidebarContent({ onNavigate, onChangePassword, collapsed = false, onTog
           ))}
         </div>
 
+        <div className="mt-3 border-t border-[var(--border)] pt-3">
+          <NavLink
+            to="/help"
+            onClick={onNavigate}
+            className={({ isActive }) => cx('nav-item', collapsed && 'justify-center', isActive && 'active')}
+            {...itemProps('Help & cheat sheet')}
+          >
+            <HelpCircle size={17} strokeWidth={1.8} />
+            {collapsed ? null : <span>Help &amp; cheat sheet</span>}
+          </NavLink>
+        </div>
+
         {hasAdminLinks ? (
           <div className="mt-3 space-y-0.5 border-t border-[var(--border)] pt-3">
             {user?.permissions?.canManageUsers ? (
@@ -175,6 +196,25 @@ function SidebarContent({ onNavigate, onChangePassword, collapsed = false, onTog
           <div className="flex flex-col items-center gap-1">
             <button
               type="button"
+              onClick={() => setTextSize(nextTextSize.value)}
+              className="icon-btn text-[12px] font-bold"
+              aria-label={`Text size: ${TEXT_SIZES[textSizeIndex].title}. Change to ${nextTextSize.title}.`}
+              title={`Text size: ${TEXT_SIZES[textSizeIndex].title}`}
+            >
+              {TEXT_SIZES[textSizeIndex].label}
+            </button>
+            <button
+              type="button"
+              onClick={toggleContrast}
+              className="icon-btn"
+              aria-pressed={contrast}
+              aria-label="High contrast"
+              title={contrast ? 'Turn off high contrast' : 'Turn on high contrast'}
+            >
+              <Contrast size={15} />
+            </button>
+            <button
+              type="button"
               onClick={toggle}
               className="icon-btn"
               aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
@@ -204,8 +244,40 @@ function SidebarContent({ onNavigate, onChangePassword, collapsed = false, onTog
         ) : (
           <>
             <div className="flex items-center justify-between gap-1 pb-1 pl-1 pr-0.5">
+              <span className="text-[11.5px] text-[var(--ink-3)]">Text size</span>
+              <div
+                className="flex items-center gap-0.5 rounded-md border border-[var(--border)] p-0.5"
+                role="group"
+                aria-label="Text size"
+              >
+                {TEXT_SIZES.map((item) => (
+                  <button
+                    key={item.value}
+                    type="button"
+                    className="text-size-btn"
+                    aria-pressed={textSize === item.value}
+                    aria-label={item.title}
+                    title={item.title}
+                    onClick={() => setTextSize(item.value)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-1 pb-1 pl-1 pr-0.5">
               <span className="text-[11.5px] text-[var(--ink-3)]">Appearance</span>
               <div className="flex items-center">
+                <button
+                  type="button"
+                  onClick={toggleContrast}
+                  className="icon-btn"
+                  aria-pressed={contrast}
+                  aria-label="High contrast"
+                  title={contrast ? 'Turn off high contrast' : 'Turn on high contrast'}
+                >
+                  <Contrast size={15} />
+                </button>
                 <button
                   type="button"
                   onClick={toggle}

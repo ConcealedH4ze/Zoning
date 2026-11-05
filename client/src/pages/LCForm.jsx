@@ -1,19 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { lcDraftSchema, lcSchema, fieldErrorsFrom } from '@shared/schemas.js'
 import { api } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
 import { useToast } from '../lib/toast.jsx'
 import { MODULES } from '../modules.js'
-import { todayISO } from '../lib/format.js'
+import { formatNumber, todayISO } from '../lib/format.js'
 import { mergeRemoteFields, useRecordAutosave, useRecordLive } from '../lib/live.js'
-import { Field, Input, Select, Textarea, Button, Alert, SkeletonBlock } from '../components/ui.jsx'
+import { Field, Input, Select, Textarea, Button, Alert, SkeletonBlock, StatusBadge } from '../components/ui.jsx'
 import { DecisionToggle, DocField, MoneyInput, NumberInput } from '../components/FormFields.jsx'
 import { BarangayPicker } from '../components/BarangayPicker.jsx'
 import FormLayout, { FormSection } from '../components/FormLayout.jsx'
 import ConflictDialog from '../components/ConflictDialog.jsx'
 import { ZaFieldLock, ZaFieldLockProvider, useZaFieldLock } from '../components/ZaFieldLock.jsx'
-import { AutosaveStatus, DraftBanner } from '../components/DraftStatus.jsx'
+import { AutosaveStatus, DraftBanner, REQUIRED_FINISHED_MESSAGE } from '../components/DraftStatus.jsx'
 
 const config = MODULES.lc
 
@@ -52,7 +51,6 @@ const emptyForm = () => ({
   amount_paid: '',
   remarks: '',
   inspection_remarks: '',
-  qr_generation_mode: 'on_complete',
 })
 
 function toForm(record, duplicate = false) {
@@ -77,7 +75,6 @@ function toForm(record, duplicate = false) {
       record.amount_paid !== null && record.amount_paid !== undefined ? Number(record.amount_paid).toFixed(2) : '',
     remarks: duplicate ? '' : record.remarks || '',
     inspection_remarks: record.inspection_remarks || '',
-    qr_generation_mode: duplicate ? 'on_complete' : record.qr_generation_mode || 'on_complete',
   }
 }
 
@@ -108,7 +105,6 @@ export default function LCForm() {
   const [projectTypes, setProjectTypes] = useState([])
   const [lastDocNo, setLastDocNo] = useState(null)
   const [loading, setLoading] = useState(Boolean(id || duplicateId))
-  const [saving, setSaving] = useState('')
   const [errors, setErrors] = useState({})
   const [duplicate, setDuplicate] = useState(null)
   const [conflict, setConflict] = useState(null)
@@ -239,19 +235,32 @@ export default function LCForm() {
   const editors = useRecordLive({
     moduleKey: 'lc',
     recordId,
-    enabled: Boolean(recordId) && !saving && source?.status === 'draft',
+    enabled: Boolean(recordId),
     source,
     onRemote: applyRemote,
   })
 
-  const autosave = useRecordAutosave({
+  const handleSource = (record) => {
+    const previous = sourceRef.current
+    setSource(record)
+    if (record.status === 'complete' && previous?.status !== 'complete') {
+      toast(
+        canViewZa
+          ? 'All needed fields are filled. This record is complete.'
+          : 'All needed fields are filled. Sent to the Zoning Administrator.',
+        'info',
+      )
+    }
+  }
+
+  const { state: autosave, flush } = useRecordAutosave({
     moduleKey: 'lc',
     recordId,
     source,
     payload,
-    enabled: Boolean(autosaveEnabled) && !barangayDirty && !saving,
+    enabled: Boolean(autosaveEnabled) && !barangayDirty,
     identityFields: ['doc_no', 'owner_name'],
-    onSource: setSource,
+    onSource: handleSource,
     onCreated: (record) => {
       setRecordId(record.id)
       setSource(record)
@@ -266,6 +275,25 @@ export default function LCForm() {
         setDuplicate(error.data)
         setErrors({ doc_no: 'This number already exists.' })
         setAutosaveEnabled(false)
+        return
+      }
+      if (error.data?.code === 'required_field_empty') {
+        const fields = error.data.missing_fields || Object.keys(error.data.fieldErrors || {})
+        const nextErrors = {}
+        for (const field of fields) nextErrors[field] = REQUIRED_FINISHED_MESSAGE
+        setErrors(nextErrors)
+        focusFirst(nextErrors)
+        return
+      }
+      // A refused blank required field stays in the form with an inline message.
+      if (error.data?.fieldErrors) {
+        const nextErrors = {}
+        for (const [field, message] of Object.entries(error.data.fieldErrors)) {
+          nextErrors[field] =
+            message === 'Required' ? 'This is needed to finish the record. Please fill it in.' : message
+        }
+        setErrors(nextErrors)
+        focusFirst(nextErrors)
       }
     },
   })
@@ -301,77 +329,52 @@ export default function LCForm() {
     }
   }
 
-  const submit = async (mode = 'draft') => {
-    setErrors({})
-    setDuplicate(null)
-    const resolved = barangayRef.current
-      ? await barangayRef.current.resolve({ quiet: false })
-      : { ok: true, id: form.barangay_id }
-    if (!resolved.ok) {
-      toast(resolved.message || 'Finish the barangay entry first.', 'error')
-      return
-    }
-    if (String(resolved.id) !== String(form.barangay_id)) {
-      setForm((current) => ({ ...current, barangay_id: resolved.id }))
-    }
-    const submission = stripZa({ ...payload, barangay_id: resolved.id })
-    const completing = mode === 'complete' || mode === 'save-complete'
-    const parsed = (completing ? lcSchema : lcDraftSchema).safeParse(submission)
-    if (!parsed.success) {
-      const next = fieldErrorsFrom(parsed.error)
-      setErrors(next)
-      toast(completing ? 'Complete the highlighted fields first.' : 'Check the highlighted fields.', 'error')
-      focusFirst(next)
-      return
-    }
-    setSaving(mode)
-    setAutosaveEnabled(false)
-    try {
-      let result
-      if (!recordId) {
-        const targetStatus = canViewZa && mode === 'complete' ? 'complete' : 'draft'
-        result = await api.post('/lc', { ...stripZa(parsed.data), status: targetStatus })
-      } else if (canViewZa && mode === 'complete') {
-        result = await api.post(`/lc/${recordId}/complete`, { ...stripZa(parsed.data), version: source?.version })
-      } else {
-        result = await api.put(`/lc/${recordId}`, { ...stripZa(parsed.data), version: source?.version })
-      }
-      toast(
-        mode === 'complete'
-          ? canViewZa
-            ? 'Locational Clearance marked complete.'
-            : 'Submitted to Zoning Administrator.'
-          : mode === 'save-complete'
-            ? 'Locational Clearance saved.'
-            : 'Draft saved.',
-      )
-      navigate(`/lc/${result.record.id}`, { replace: true })
-    } catch (error) {
-      if (error.data?.code === 'version_conflict' || error.data?.code === 'field_conflicts') {
-        setConflict(error.data)
+  // A finishing step that saves pending changes before it closes the form.
+  const done = async () => {
+    if (barangayDirty && barangayRef.current) {
+      const resolved = await barangayRef.current.resolve({ quiet: false })
+      if (!resolved?.ok) {
+        toast('Finish the barangay first: confirm it or correct it.', 'error')
         return
       }
-      if (error.data?.code === 'duplicate_doc_no') {
-        setDuplicate(error.data)
-        setErrors({ doc_no: 'This number already exists.' })
-        document.getElementById('doc_no')?.focus()
-        return
-      }
-      if (error.data?.fieldErrors) {
-        setErrors(error.data.fieldErrors)
-        focusFirst(error.data.fieldErrors)
-      }
-      toast(error.message, 'error')
-    } finally {
-      setSaving('')
+      // Let the new location reach the form before saving it.
+      await new Promise((resolve) => setTimeout(resolve, 300))
     }
+    if (!autosaveEnabled) {
+      toast('Resolve the message above before finishing.', 'error')
+      return
+    }
+    const saved = await flush()
+    if (!saved?.ok) {
+      toast('Some changes are not saved yet. Check the message in the footer.', 'error')
+      return
+    }
+    const targetId = saved.record?.id || recordId
+    toast('Everything is saved.')
+    navigate(targetId ? `/lc/${targetId}` : '/lc')
   }
 
   const classificationOptions = lookups.classifications.filter(
     (item) => item.active || String(item.id) === String(form.classification_id),
   )
   const isComplete = source?.status === 'complete'
-  const defaultMode = isComplete ? 'save-complete' : 'draft'
+
+  const landArea = Number(String(form.land_area).replace(/[,\s]/g, '')) || 0
+  const coverage = Number(String(form.building_coverage).replace(/[,\s]/g, '')) || 0
+  const softWarnings = []
+  if (String(form.land_area).trim() !== '' && landArea === 0) {
+    softWarnings.push('The land area is 0 square meters. Please check this number.')
+  }
+  if (String(form.building_coverage).trim() !== '' && coverage > landArea) {
+    softWarnings.push(
+      `The building coverage (${formatNumber(coverage)} sq. m.) is bigger than the land area (${formatNumber(
+        landArea,
+      )} sq. m.). Please check both numbers.`,
+    )
+  }
+  if (form.doc_date && form.doc_date > todayISO()) {
+    softWarnings.push('The date is in the future. Please check the year.')
+  }
 
   if (loading) {
     return (
@@ -406,7 +409,6 @@ export default function LCForm() {
               editors={editors}
               notice={liveNotice}
               onReload={reload}
-              disabled={Boolean(saving)}
               canViewZa={canViewZa}
             />
             {!source ? (
@@ -416,48 +418,35 @@ export default function LCForm() {
             ) : null}
           </>
         }
-        onSubmit={(event) => {
-          event.preventDefault()
-          submit(defaultMode)
-        }}
+        onSubmit={(event) => event.preventDefault()}
         footer={
           <>
-            <div className="min-w-0">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <StatusBadge
+                status={source?.status || 'draft'}
+                label={isComplete ? (canViewZa ? 'Complete' : 'Sent to ZA') : 'Not finished yet'}
+              />
               <AutosaveStatus state={autosave} disabled={!autosaveEnabled || barangayDirty} />
             </div>
             <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
-              {!canViewZa && !isComplete ? (
-                <p className="w-full text-right text-[12px] leading-relaxed text-[var(--ink-3)]">
-                  Sends this to Zoning Administrator for review and completion.
-                </p>
-              ) : null}
-              <Button
-                variant="secondary"
-                onClick={() => navigate(recordId ? `/lc/${recordId}` : '/lc')}
-                disabled={Boolean(saving)}
-              >
-                Cancel
+              <Button variant="secondary" onClick={() => navigate(recordId ? `/lc/${recordId}` : '/lc')}>
+                Close
               </Button>
-              {isComplete ? (
-                <Button variant="primary" onClick={() => submit('save-complete')} loading={saving === 'save-complete'}>
-                  Save changes
-                </Button>
-              ) : (
-                <>
-                  <Button variant="secondary" onClick={() => submit('draft')} loading={saving === 'draft'}>
-                    Save draft
-                  </Button>
-                  <Button variant="primary" onClick={() => submit('complete')} loading={saving === 'complete'}>
-                    {canViewZa ? 'Mark complete' : 'Submit to ZA'}
-                  </Button>
-                </>
-              )}
+              <Button variant="primary" onClick={done}>
+                Done
+              </Button>
             </div>
           </>
         }
       >
         <FormSection title="Applicant & date" description="The application date and the owner named on the decision.">
-          <Field label="Date" htmlFor="doc_date" required error={errors.doc_date}>
+          <Field
+            label="Date"
+            htmlFor="doc_date"
+            required
+            error={errors.doc_date}
+            help="The date on the application, e.g. 05 Nov 2026. Use the calendar, or type the year first."
+          >
             <ZaFieldLock field="doc_date" label="Date">
               <Input
                 id="doc_date"
@@ -483,7 +472,13 @@ export default function LCForm() {
               duplicate={duplicate}
             />
           </ZaFieldLock>
-          <Field label="Name of Owner" htmlFor="owner_name" required error={errors.owner_name}>
+          <Field
+            label="Name of Owner"
+            htmlFor="owner_name"
+            required
+            error={errors.owner_name}
+            help="The full name written on the document, e.g. Juan Dela Cruz."
+          >
             <ZaFieldLock field="owner_name" label="Name of Owner">
               <Input
                 id="owner_name"
@@ -497,7 +492,12 @@ export default function LCForm() {
         </FormSection>
 
         <FormSection title="Property" description="Location, zoning and the physical description of the project.">
-          <Field label="Location of Property" htmlFor="barangay_number" required>
+          <Field
+            label="Location of Property"
+            htmlFor="barangay_number"
+            required
+            help="The barangay where the property is. Type the number or the name, then choose a suggestion."
+          >
             <ZaFieldLock field="barangay_id" label="Location of Property">
               <BarangayPicker
                 ref={barangayRef}
@@ -513,7 +513,13 @@ export default function LCForm() {
               />
             </ZaFieldLock>
           </Field>
-          <Field label="Zoning Classification" htmlFor="classification_id" required error={errors.classification_id}>
+          <Field
+            label="Zoning Classification"
+            htmlFor="classification_id"
+            required
+            error={errors.classification_id}
+            help="The zoning classification of the property, e.g. Residential."
+          >
             <ZaFieldLock field="classification_id" label="Zoning Classification">
               <Select
                 id="classification_id"
@@ -532,7 +538,13 @@ export default function LCForm() {
             </ZaFieldLock>
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Total Land Area (sq. m.)" htmlFor="land_area" required error={errors.land_area}>
+            <Field
+              label="Total Land Area (sq. m.)"
+              htmlFor="land_area"
+              required
+              error={errors.land_area}
+              help="Land area in square meters, e.g. 250."
+            >
               <ZaFieldLock field="land_area" label="Total Land Area">
                 <NumberInput
                   id="land_area"
@@ -545,7 +557,12 @@ export default function LCForm() {
                 />
               </ZaFieldLock>
             </Field>
-            <Field label="Bldg. Coverage (sq. m.)" htmlFor="building_coverage" error={errors.building_coverage}>
+            <Field
+              label="Bldg. Coverage (sq. m.)"
+              htmlFor="building_coverage"
+              error={errors.building_coverage}
+              help="The covered area in square meters. Leave empty if the document does not show it."
+            >
               <ZaFieldLock field="building_coverage" label="Bldg. Coverage">
                 <NumberInput
                   id="building_coverage"
@@ -559,7 +576,12 @@ export default function LCForm() {
               </ZaFieldLock>
             </Field>
           </div>
-          <Field label="Lot No." htmlFor="lot_no" error={errors.lot_no}>
+          <Field
+            label="Lot No."
+            htmlFor="lot_no"
+            error={errors.lot_no}
+            help="The lot number from the title, e.g. 1234-A."
+          >
             <ZaFieldLock field="lot_no" label="Lot No.">
               <Input id="lot_no" value={form.lot_no} onChange={set('lot_no')} placeholder="e.g. 1234-A" />
             </ZaFieldLock>
@@ -569,6 +591,7 @@ export default function LCForm() {
             htmlFor="project_type"
             error={errors.project_type}
             hint="Start typing to reuse a project type from past entries."
+            help="What is being built, e.g. Residential House or Commercial Building."
           >
             <ZaFieldLock field="project_type" label="Type of Project">
               <Input
@@ -590,7 +613,12 @@ export default function LCForm() {
 
         {canViewZa ? (
           <FormSection title="Decision" description="Record the zoning decision and any special conditions.">
-            <Field label="Decision" htmlFor="decision" error={errors.decision}>
+            <Field
+              label="Decision"
+              htmlFor="decision"
+              error={errors.decision}
+              help="Granted or Denied. The decision is recorded after the record is sent to the Zoning Administrator."
+            >
               <DecisionToggle
                 value={form.decision}
                 onChange={(value) => {
@@ -604,6 +632,7 @@ export default function LCForm() {
               htmlFor="special_conditions"
               error={errors.special_conditions}
               hint="Optional."
+              help="Any condition attached to the decision. Leave empty if there is none."
             >
               <ZaFieldLock field="special_conditions" label="Special Condition/s">
                 <Textarea id="special_conditions" value={form.special_conditions} onChange={set('special_conditions')} />
@@ -627,7 +656,12 @@ export default function LCForm() {
 
         <FormSection title="Payment" description="Official receipt details for the fees collected.">
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="OR No." htmlFor="or_no" error={errors.or_no}>
+            <Field
+              label="OR No."
+              htmlFor="or_no"
+              error={errors.or_no}
+              help="The official receipt number for the fee paid."
+            >
               <ZaFieldLock field="or_no" label="OR No.">
                 <Input id="or_no" value={form.or_no} onChange={set('or_no')} />
               </ZaFieldLock>
@@ -637,6 +671,7 @@ export default function LCForm() {
               htmlFor="or_date"
               error={errors.or_date}
               hint="Cannot be earlier than the application date."
+              help="The date written on the official receipt."
             >
               <ZaFieldLock field="or_date" label="OR Date">
                 <Input
@@ -649,7 +684,12 @@ export default function LCForm() {
               </ZaFieldLock>
             </Field>
           </div>
-          <Field label="Amount Paid" htmlFor="amount_paid" error={errors.amount_paid}>
+          <Field
+            label="Amount Paid"
+            htmlFor="amount_paid"
+            error={errors.amount_paid}
+            help="The amount collected in pesos, e.g. 1500.00."
+          >
             <ZaFieldLock field="amount_paid" label="Amount Paid">
               <MoneyInput
                 id="amount_paid"
@@ -687,6 +727,17 @@ export default function LCForm() {
             </ZaFieldLock>
           </Field>
         </FormSection>
+
+        {softWarnings.length ? (
+          <Alert tone="warn" title="Please check these numbers">
+            <ul className="list-disc space-y-1 pl-4">
+              {softWarnings.map((warning) => (
+                <li key={warning}>{warning}</li>
+              ))}
+            </ul>
+            <p className="mt-1.5 text-[12.5px]">You can still save. These are reminders, not blocks.</p>
+          </Alert>
+        ) : null}
 
         {Object.values(errors).some(Boolean) ? (
           <Alert tone="danger" title="Some fields need attention">

@@ -12,13 +12,14 @@ export default function PrintLabel() {
   const { module: moduleKey, id } = useParams()
   const config = MODULES[moduleKey]
   const { permissions } = useAuth()
-  const canGenerateQr = Boolean(permissions?.canGenerateQr)
+  const canViewRecords = Boolean(permissions?.canViewRecords)
+  const canViewZa = Boolean(permissions?.canViewZaFields)
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
 
   useEffect(() => {
     let alive = true
-    if (!canGenerateQr) return undefined
+    if (!canViewRecords) return undefined
     api
       .get(`/${moduleKey}/${id}`)
       .then((result) => {
@@ -30,15 +31,15 @@ export default function PrintLabel() {
     return () => {
       alive = false
     }
-  }, [moduleKey, id, canGenerateQr])
+  }, [moduleKey, id, canViewRecords])
 
-  if (!canGenerateQr) {
+  if (!canViewRecords) {
     return (
       <div className="grid min-h-screen place-items-center bg-[var(--bg)] px-4">
         <div className="card max-w-sm p-6 text-center">
           <p className="text-[15px] font-semibold">Label unavailable</p>
           <p className="mt-1 text-[13px] leading-relaxed text-[var(--ink-3)]">
-            QR codes and printed labels are handled by the Zoning Administrator.
+            You do not have access to zoning records.
           </p>
           <Link to={`/${moduleKey}`} className="btn btn-secondary btn-sm mt-4">
             Back to the registry
@@ -73,16 +74,15 @@ export default function PrintLabel() {
   const record = data.record
   const isDraft = record.status === 'draft'
 
-  // A draft label is only available when early QR generation was chosen, and it
-  // is always marked as a draft. The completed label layout is unchanged.
-  if (isDraft && (record.qr_generation_mode !== 'during_draft' || !data.qr?.dataUrl)) {
+  // Every saved record has a QR, so a draft can always print a label. A draft
+  // label is watermarked and states that it is not valid.
+  if (isDraft && !data.qr?.dataUrl) {
     return (
       <div className="grid min-h-screen place-items-center bg-[var(--bg)] px-4">
         <div className="card max-w-sm p-6 text-center">
           <p className="text-[15px] font-semibold">Label unavailable</p>
           <p className="mt-1 text-[13px] leading-relaxed text-[var(--ink-3)]">
-            This record is still a draft. Mark it complete to generate the QR code and print a label, or choose{' '}
-            <span className="font-medium">During drafting</span> in the form to print an early draft label.
+            This record has no QR code yet. It appears automatically as soon as the record is saved.
           </p>
           <Link to={`/${moduleKey}/${id}`} className="btn btn-secondary btn-sm mt-4">
             Back to record
@@ -94,7 +94,13 @@ export default function PrintLabel() {
 
   const owner = moduleKey === 'zc' ? record.registered_owner : record.owner_name
   const date = moduleKey === 'lc' ? record.doc_date : record.date_issued
-  const statusLine = isDraft ? 'DRAFT — NOT VALID' : moduleKey === 'lc' ? record.decision : 'Issued'
+  const statusLine = isDraft
+    ? 'DRAFT — NOT VALID'
+    : moduleKey === 'lc'
+      ? canViewZa
+        ? record.decision
+        : 'Complete'
+      : 'Issued'
 
   return (
     <div className="min-h-screen bg-[var(--bg)] px-4 py-6 print:bg-white print:p-0">

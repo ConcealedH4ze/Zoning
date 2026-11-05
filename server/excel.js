@@ -449,18 +449,11 @@ export async function commitImport({ key, token, sheetName, mapping, user }) {
         skipped += 1
         return
       }
-      try {
-        createRecord(key, payload, user, { status: 'complete' })
-        imported += 1
-        return
-      } catch (completeError) {
-        if (completeError?.extra?.code === 'duplicate_doc_no') throw completeError
-        if (completeError?.extra?.code !== 'validation') throw completeError
-        // Missing/invalid completed fields become a shared draft that staff can finish later.
-        createRecord(key, payload, user, { status: 'draft' })
-        imported += 1
-        drafts += 1
-      }
+      // Derived status, exactly like manual entry: a passing row is complete,
+      // and a row still missing required fields becomes a shared draft.
+      const created = createRecord(key, payload, user)
+      imported += 1
+      if (created.record.status === 'draft') drafts += 1
     } catch (error) {
       if (error?.extra?.code === 'duplicate_doc_no') {
         duplicates += 1

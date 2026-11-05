@@ -1,4 +1,4 @@
-import { forwardRef } from 'react'
+import { forwardRef, useEffect, useId, useRef, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -42,14 +42,59 @@ export const Select = forwardRef(function Select({ className = '', invalid, ...p
   return <select ref={ref} className={cx('input', className)} aria-invalid={invalid ? 'true' : undefined} {...props} />
 })
 
-export function Field({ label, htmlFor, required, hint, error, children, className = '' }) {
+export function HelpTip({ text, label = 'About this field' }) {
+  const [open, setOpen] = useState(false)
+  const id = useId()
+  const wrapperRef = useRef(null)
+
+  useEffect(() => {
+    if (!open) return undefined
+    const onPointer = (event) => {
+      if (!wrapperRef.current?.contains(event.target)) setOpen(false)
+    }
+    const onKey = (event) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('mousedown', onPointer)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onPointer)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  return (
+    <span ref={wrapperRef} className="relative inline-flex shrink-0">
+      <button
+        type="button"
+        className="help-tip"
+        aria-label={`${label}: ${text}`}
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onClick={() => setOpen((current) => !current)}
+      >
+        ?
+      </button>
+      {open ? (
+        <span role="tooltip" id={id} className="help-pop">
+          {text}
+        </span>
+      ) : null}
+    </span>
+  )
+}
+
+export function Field({ label, htmlFor, required, hint, help, error, children, className = '' }) {
   return (
     <div className={className}>
       {label ? (
-        <label className="label" htmlFor={htmlFor}>
-          {label}
-          {required ? <span className="req">*</span> : null}
-        </label>
+        <div className="mb-1.5 flex items-center gap-1.5">
+          <label className="label mb-0" htmlFor={htmlFor}>
+            {label}
+            {required ? <span className="req">*</span> : null}
+          </label>
+          {help ? <HelpTip text={help} label={label} /> : null}
+        </div>
       ) : null}
       {children}
       {error ? (

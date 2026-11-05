@@ -40,22 +40,21 @@ const auditExportColumns = [
  * values stay in the database so nothing is lost when ZA edits the record.
  */
 export const ZA_ONLY_FIELDS = {
-  lc: ['decision', 'remarks', 'qr_generation_mode'],
-  op: ['za_comment', 'qr_generation_mode'],
-  zc: ['remarks', 'qr_generation_mode'],
+  lc: ['decision', 'remarks'],
+  op: ['za_comment'],
+  zc: ['remarks'],
 }
 
 const ZA_FIELD_LABELS = {
   decision: 'Decision',
   remarks: 'Remarks',
   za_comment: 'ZA Comment',
-  qr_generation_mode: 'QR code generation',
 }
 
 export const zaOnlyFieldsFor = (key) => ZA_ONLY_FIELDS[key] || []
 const isZa = (user) => user?.role === 'za'
 const zaText = (value) => (value === null || value === undefined ? '' : String(value))
-const zaDefault = (field) => (field === 'qr_generation_mode' ? 'on_complete' : null)
+const zaDefault = () => null
 
 /** Remove ZA-only fields from one serialized record. */
 export function redactRecord(key, record, user) {
@@ -107,7 +106,6 @@ export const MODULES = {
       'amount_paid',
       'remarks',
       'inspection_remarks',
-      'qr_generation_mode',
     ],
     fromSql: `FROM locational_clearances r
       LEFT JOIN barangays b ON b.id = r.barangay_id
@@ -151,7 +149,9 @@ export const MODULES = {
         record.land_area !== null &&
         Number(record.building_coverage) > Number(record.land_area)
       ) {
-        return ['Building coverage is larger than the total land area. Please confirm the figures are correct.']
+        return [
+          'The building coverage is bigger than the land area. Please check both numbers (saving is still allowed).',
+        ]
       }
       return []
     },
@@ -217,7 +217,6 @@ export const MODULES = {
       'or_date',
       'amount_paid',
       'za_comment',
-      'qr_generation_mode',
     ],
     fromSql: `FROM occupancy_permits r
       LEFT JOIN locational_clearances lc ON lc.id = r.lc_id
@@ -326,7 +325,6 @@ export const MODULES = {
       'date_issued',
       'amount_paid',
       'remarks',
-      'qr_generation_mode',
     ],
     areas: true,
     fromSql: `FROM zoning_certificates r
@@ -364,9 +362,9 @@ export const MODULES = {
       const sum = (record.areas || []).reduce((total, area) => total + Number(area.area || 0), 0)
       if ((record.areas || []).length && Math.abs(sum - Number(record.total_area || 0)) > 0.009) {
         return [
-          `Area per classification totals ${sum.toFixed(2)} sq. m., which differs from the total area of ${Number(
+          `The area per classification adds up to ${sum.toFixed(2)} sq. m., but the total area is ${Number(
             record.total_area || 0,
-          ).toFixed(2)} sq. m.`,
+          ).toFixed(2)} sq. m. Please check both (saving is still allowed).`,
         ]
       }
       return []
@@ -443,6 +441,42 @@ function missingFieldsFor(key, record) {
   return missing
 }
 
+/**
+ * The single source of truth for draft vs complete. A record is complete only
+ * when every required field is present and the full validation schema accepts
+ * it; the user never chooses the status.
+ */
+export function deriveStatus(key, record) {
+  const mod = MODULES[key]
+  if (missingFieldsFor(key, record).length) return 'draft'
+  return mod.schema.safeParse(record).success ? 'complete' : 'draft'
+}
+
+function requiredEmptyError(key, record) {
+  const missing = missingFieldsFor(key, record)
+  return new HttpError(422, 'A required field cannot be left empty on a completed record.', {
+    code: 'required_field_empty',
+    missing_fields: missing,
+    fieldErrors: Object.fromEntries(missing.map((field) => [field, 'Required'])),
+  })
+}
+
+/**
+ * Parse a save against the record's stored (sticky) status. A completed record
+ * must still satisfy the complete schema: blanking a required field is a 422,
+ * not a silent revert to draft.
+ */
+function parseStoredRecord(key, existing, prepared) {
+  const mod = MODULES[key]
+  const parsed = (existing.status === 'complete' ? mod.schema : mod.draftSchema).safeParse(prepared)
+  if (!parsed.success) {
+    const missing = missingFieldsFor(key, prepared)
+    if (existing.status === 'complete' && missing.length) throw requiredEmptyError(key, prepared)
+    throw validationError(parsed.error, existing.status === 'draft' ? missing : [])
+  }
+  return parsed.data
+}
+
 function serialize(mod, row) {
   const record = {
     ...row,
@@ -450,13 +484,12 @@ function serialize(mod, row) {
     status: rowStatus(row),
     location: barangayLabel(row),
   }
+  // The old QR preference is retired: the column stays in the database but is
+  // no longer part of the API for any role.
+  delete record.qr_generation_mode
   if (mod.key === 'op') record.manual_override = Boolean(row.manual_override)
   if (record.status === 'draft') record.missing_fields = missingFieldsFor(mod.key, record)
   return record
-}
-
-function schemaFor(mod, status) {
-  return status === 'draft' ? mod.draftSchema : mod.schema
 }
 
 function requireVersion(input) {
@@ -768,14 +801,16 @@ function writeRecord(mod, id, data, { user, version, status, completedAt, comple
   if (mod.areas) saveAreas(id, data.areas)
 }
 
-export function createRecord(key, input, user, options = {}) {
+export function createRecord(key, input, user) {
   const mod = MODULES[key]
-  const status = options.status || (input.status === 'complete' ? 'complete' : 'draft')
   assertZaFields(mod, user, input, null)
   const prepared = mod.prepare ? mod.prepare(input, { user }) : input
-  const parsed = schemaFor(mod, status).safeParse(prepared)
-  if (!parsed.success) throw validationError(parsed.error, status === 'draft' ? missingFieldsFor(key, prepared) : [])
+  // A new record only needs the minimum identity to exist. The derived status
+  // decides whether it is a draft or already complete.
+  const parsed = mod.draftSchema.safeParse(prepared)
+  if (!parsed.success) throw validationError(parsed.error, missingFieldsFor(key, prepared))
   const data = parsed.data
+  const status = deriveStatus(key, data)
   const normalized = normalizeDocNo(data.doc_no)
   const duplicate = findDuplicate(mod, normalized)
   if (duplicate) throw duplicateError(duplicate)
@@ -831,9 +866,8 @@ export function updateRecord(key, id, input, user) {
   const prepared = mod.prepare
     ? mod.prepare({ ...inputWithZa, lc_id: input.lc_id ?? existing.lc_id }, { user, existing })
     : inputWithZa
-  const parsed = schemaFor(mod, existing.status).safeParse(prepared)
-  if (!parsed.success) throw validationError(parsed.error, existing.status === 'draft' ? missingFieldsFor(key, prepared) : [])
-  const data = parsed.data
+  const data = parseStoredRecord(key, existing, prepared)
+  const nextStatus = existing.status === 'complete' ? 'complete' : deriveStatus(key, data)
 
   const normalized = normalizeDocNo(data.doc_no)
   const duplicate = findDuplicate(mod, normalized, id)
@@ -848,9 +882,9 @@ export function updateRecord(key, id, input, user) {
     writeRecord(mod, id, data, {
       user,
       version: Number(current.version) + 1,
-      status: existing.status,
-      completedAt: existing.completed_at,
-      completedBy: existing.completed_by,
+      status: nextStatus,
+      completedAt: nextStatus === 'complete' ? existing.completed_at || nowIso() : null,
+      completedBy: nextStatus === 'complete' ? existing.completed_by || user.id : null,
     })
 
     for (const change of changes) {
@@ -864,98 +898,12 @@ export function updateRecord(key, id, input, user) {
         userId: user.id,
       })
     }
-  })
-
-  const record = getRecord(key, id)
-  return redactResult(key, { record, warnings: mod.warn(record), missing_fields: record.missing_fields || [] }, user)
-}
-
-export function completeRecord(key, id, input, user) {
-  const mod = MODULES[key]
-  const existing = getRecord(key, id)
-  if (!existing) throw new HttpError(404, `${mod.label} not found.`)
-  requireVersion(input)
-  if (existing.status === 'complete') {
-    throw new HttpError(409, 'This record is already complete.', { code: 'already_complete' })
-  }
-
-  const inputWithZa = withStoredZaFields(mod, user, input, existing)
-  const prepared = mod.prepare
-    ? mod.prepare({ ...inputWithZa, lc_id: input.lc_id ?? existing.lc_id }, { user, existing })
-    : inputWithZa
-  const parsed = mod.schema.safeParse(prepared)
-  if (!parsed.success) {
-    const missing = missingFieldsFor(key, { ...existing, ...prepared })
-    throw validationError(parsed.error, missing)
-  }
-  const data = parsed.data
-  const normalized = normalizeDocNo(data.doc_no)
-  const duplicate = findDuplicate(mod, normalized, id)
-  if (duplicate) throw duplicateError(duplicate)
-
-  tx(() => {
-    const current = db.prepare(`SELECT version FROM ${mod.table} WHERE id = ? AND deleted_at IS NULL`).get(id)
-    if (!current) throw new HttpError(404, `${mod.label} not found.`)
-    assertVersion(input, current, existing)
-    const changes = changedFields(mod, existing, data)
-    writeRecord(mod, id, data, {
-      user,
-      version: Number(current.version) + 1,
-      status: 'complete',
-      completedAt: nowIso(),
-      completedBy: user.id,
-    })
-    for (const change of changes) {
-      recordAudit({
-        entityType: key,
-        entityId: id,
-        action: 'update',
-        field: change.field,
-        oldValue: change.oldValue,
-        newValue: change.newValue,
-        userId: user.id,
-      })
+    // One automatic event for the draft-to-complete transition.
+    if (nextStatus === 'complete' && existing.status !== 'complete') {
+      recordAudit({ entityType: key, entityId: id, action: 'complete', userId: user.id })
     }
-    recordAudit({ entityType: key, entityId: id, action: 'complete', userId: user.id })
   })
 
-  const record = getRecord(key, id)
-  return redactResult(key, { record, warnings: mod.warn(record), missing_fields: [] }, user)
-}
-
-export function reopenRecord(key, id, input, user) {
-  const mod = MODULES[key]
-  if (user.role !== 'za') {
-    throw new HttpError(403, 'Only the Zoning Administrator can reopen a completed record.', {
-      code: 'forbidden',
-    })
-  }
-  const existing = getRecord(key, id)
-  if (!existing) throw new HttpError(404, `${mod.label} not found.`)
-  if (existing.status !== 'complete') {
-    throw new HttpError(409, 'Only a completed record can be reopened.', { code: 'not_complete' })
-  }
-  requireVersion(input)
-  tx(() => {
-    const current = db.prepare(`SELECT version FROM ${mod.table} WHERE id = ? AND deleted_at IS NULL`).get(id)
-    if (!current) throw new HttpError(404, `${mod.label} not found.`)
-    assertVersion(input, current, existing)
-    db.prepare(
-      `UPDATE ${mod.table}
-          SET status = 'draft', completed_at = NULL, completed_by = NULL, version = ?,
-              updated_by = ?, updated_at = ?, editing_by = NULL, editing_at = NULL
-        WHERE id = ?`,
-    ).run(Number(current.version) + 1, user.id, nowIso(), id)
-    recordAudit({
-      entityType: key,
-      entityId: id,
-      action: 'reopen',
-      field: 'status',
-      oldValue: 'complete',
-      newValue: 'draft',
-      userId: user.id,
-    })
-  })
   const record = getRecord(key, id)
   return redactResult(key, { record, warnings: mod.warn(record), missing_fields: record.missing_fields || [] }, user)
 }
@@ -1005,9 +953,7 @@ export function mergeRecord(key, id, input, user) {
   }
 
   const prepared = mod.prepare ? mod.prepare(candidate, { user, existing }) : candidate
-  const parsed = schemaFor(mod, existing.status).safeParse(prepared)
-  if (!parsed.success) throw validationError(parsed.error, existing.status === 'draft' ? missingFieldsFor(key, prepared) : [])
-  const data = parsed.data
+  const data = parseStoredRecord(key, existing, prepared)
   const duplicate = findDuplicate(mod, normalizeDocNo(data.doc_no), id)
   if (duplicate) throw duplicateError(duplicate)
 
@@ -1026,12 +972,17 @@ export function mergeRecord(key, id, input, user) {
         })
       }
     }
+    // Re-evaluate against the live row so a concurrent completion can never
+    // be reverted, and a live complete record can never lose a required field.
+    const derived = deriveStatus(key, data)
+    if (current.status === 'complete' && derived !== 'complete') throw requiredEmptyError(key, data)
+    const nextStatus = current.status === 'complete' ? 'complete' : derived
     writeRecord(mod, id, data, {
       user,
       version: Number(current.version) + 1,
-      status: current.status,
-      completedAt: current.completed_at,
-      completedBy: current.completed_by,
+      status: nextStatus,
+      completedAt: nextStatus === 'complete' ? current.completed_at || nowIso() : null,
+      completedBy: nextStatus === 'complete' ? current.completed_by || user.id : null,
     })
     for (const [field, change] of Object.entries(applied)) {
       recordAudit({
@@ -1043,6 +994,9 @@ export function mergeRecord(key, id, input, user) {
         newValue: change.to,
         userId: user.id,
       })
+    }
+    if (nextStatus === 'complete' && current.status !== 'complete') {
+      recordAudit({ entityType: key, entityId: id, action: 'complete', userId: user.id })
     }
   })
 

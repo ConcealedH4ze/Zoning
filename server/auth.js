@@ -23,11 +23,10 @@ export function permissionsFor(role) {
     canViewRecords: recordRole,
     canEditRecords: recordRole,
     canCompleteRecords: recordRole,
-    canReopen: role === 'za',
     canEditZaFields: role === 'za',
-    // Non-ZA roles must not see Decision, Remarks or any QR controls at all.
+    // Non-ZA roles must never see Decision or Remarks. The QR is different:
+    // every record role can view and print it, and it carries no ZA-only data.
     canViewZaFields: role === 'za',
-    canGenerateQr: role === 'za',
     canViewZaHistory: role === 'za',
     canViewAdminAudit: systemAdministrator || role === 'za',
     canManageUsers: systemAdministrator,

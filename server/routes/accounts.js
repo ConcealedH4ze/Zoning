@@ -124,7 +124,7 @@ router.post(
     }
     db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(nowIso(), row.id)
     await createSession(res, row.id)
-    res.json({ user: publicUser(row) })
+    res.json({ user: publicUser(row), sessionIdleMinutes: config.sessionIdleMinutes })
   }),
 )
 
@@ -179,6 +179,8 @@ router.get(
     res.json({
       user: req.user,
       baseUrl: config.baseUrl || `${req.protocol}://${req.get('host')}`,
+      // The client counts down to the same idle limit the server enforces.
+      sessionIdleMinutes: config.sessionIdleMinutes,
     })
   }),
 )
