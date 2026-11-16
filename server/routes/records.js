@@ -3,9 +3,9 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import express from 'express'
 import multer from 'multer'
-import QRCode from 'qrcode'
 import { db } from '../db.js'
 import { baseUrlFor, config } from '../config.js'
+import { qrFor } from '../qr.js'
 import { requireAuth, requireRecordAccess, requireRole } from '../auth.js'
 import { HttpError, parseId, wrap } from '../util.js'
 import {
@@ -20,55 +20,27 @@ import {
   redactRecord,
   updateRecord,
   zaHistory,
+  zaOnlyFieldsFor,
 } from '../modules.js'
-import { buildExport, commitImport, importPathFor, importPreview, workbookFromFile } from '../excel.js'
+import {
+  buildExport,
+  commitImport,
+  importPathFor,
+  importPreview,
+  workbookFromFile,
+  checkFileReuse,
+  buildProblemRowsWorkbook,
+  buildBlankRowsWorkbook,
+  undoImportBatch,
+  listImportBatches,
+  getImportSource,
+  previewDecisionsImport,
+  commitDecisionsImport,
+} from '../excel.js'
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } })
 
-const qrImageOptions = {
-  errorCorrectionLevel: 'M',
-  margin: 1,
-  width: 512,
-  color: { dark: '#141414', light: '#ffffff' },
-}
 
-async function qrFor(mod, record, req) {
-  // The record ID is the stable QR identity. It never changes when the
-  // document number, owner or status does.
-  const url = `${baseUrlFor(req)}/verify/${mod.key}/${record.id}`
-
-  if (record.status === 'draft') {
-    const content = [
-      url,
-      `${mod.label} — DRAFT`,
-      'This record is still being prepared.',
-      'DRAFT — NOT A VALID DOCUMENT',
-      'OCPDC Zoning',
-    ].join('\n')
-    return { content, dataUrl: await QRCode.toDataURL(content, qrImageOptions), draft: true }
-  }
-
-  const owner = mod.key === 'zc' ? record.registered_owner : record.owner_name
-  const date = mod.key === 'lc' ? record.doc_date : record.date_issued
-  const isZa = req.user?.role === 'za'
-  const status =
-    mod.key === 'lc'
-      ? isZa
-        ? record.decision
-          ? `Decision: ${record.decision}`
-          : 'Awaiting decision'
-        : 'Status: Complete'
-      : 'Status: Issued'
-  const content = [
-    url,
-    `${mod.label} No. ${record.doc_no}`,
-    `Owner: ${owner || '—'}`,
-    `Date: ${date || '—'}`,
-    status,
-    'OCPDC Zoning',
-  ].join('\n')
-  return { content, dataUrl: await QRCode.toDataURL(content, qrImageOptions), draft: false }
-}
 
 export function recordRoutes(key) {
   const mod = MODULES[key]
@@ -123,37 +95,99 @@ export function recordRoutes(key) {
     }),
   )
 
+  const requireImportAccess = (req, res, next) => {
+    if (!req.user?.permissions?.canImport) {
+      return next(new HttpError(403, 'You do not have permission to import.', { code: 'forbidden' }))
+    }
+    next()
+  }
+
   router.post(
     '/import/preview',
-    requireRole('za'),
+    requireImportAccess,
     upload.single('file'),
     wrap(async (req, res) => {
       let token = String(req.body?.token || '')
       let filePath
+      let fileBuffer = null
       if (req.file) {
         if (!/\.(xlsx|xlsm)$/i.test(req.file.originalname)) {
           throw new HttpError(422, 'Choose an .xlsx file. In Excel, use Save As → Excel Workbook (.xlsx) first.')
         }
         token = crypto.randomUUID()
         filePath = path.join(config.importDir, `${token}.xlsx`)
-        fs.writeFileSync(filePath, req.file.buffer)
+        fileBuffer = req.file.buffer
+        fs.writeFileSync(filePath, fileBuffer)
       } else {
         filePath = importPathFor(token)
+        fileBuffer = fs.readFileSync(filePath)
       }
+
+      const fileHash = crypto.createHash('sha256').update(fileBuffer).digest('hex')
+      const fileReuse = checkFileReuse(fileHash)
       const workbook = await workbookFromFile(filePath)
-      const preview = importPreview({
+      const preview = await importPreview({
         mod,
         workbook,
-        sheetName: req.body?.sheet,
-        canEditZa: req.user.role === 'za',
+        sheetName: req.body?.sheet || req.body?.sheetName,
+        headerRow: req.body?.headerRow,
+        valueMappings: req.body?.valueMappings || {},
+        columnAnswers: req.body?.columnAnswers || {},
+        user: req.user,
       })
-      res.json({ token, ...preview })
+      res.json({ token, fileHash, fileReuse, ...preview })
+    }),
+  )
+
+  router.post(
+    '/import/problem-rows',
+    requireImportAccess,
+    wrap(async (req, res) => {
+      const token = String(req.body?.token || '')
+      const sheetName = req.body?.sheet
+      const mapping = req.body?.mapping || {}
+      const buffer = await buildProblemRowsWorkbook({
+        key,
+        token,
+        sheetName,
+        mapping,
+        user: req.user,
+      })
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      )
+      res.setHeader('Content-Disposition', `attachment; filename="Laoag_${mod.plural.replace(/\s+/g, '_')}_Problem_Rows.xlsx"`)
+      res.send(buffer)
+    }),
+  )
+
+  router.post(
+    '/import/blank-rows',
+    requireImportAccess,
+    wrap(async (req, res) => {
+      const token = String(req.body?.token || '')
+      const sheetName = req.body?.sheet
+      const mapping = req.body?.mapping || {}
+      const buffer = await buildBlankRowsWorkbook({
+        key,
+        token,
+        sheetName,
+        mapping,
+        user: req.user,
+      })
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      )
+      res.setHeader('Content-Disposition', `attachment; filename="Laoag_${mod.plural.replace(/\s+/g, '_')}_Blank_Detail_Rows.xlsx"`)
+      res.send(buffer)
     }),
   )
 
   router.post(
     '/import/commit',
-    requireRole('za'),
+    requireImportAccess,
     wrap(async (req, res) => {
       const rawMapping = req.body?.mapping
       if (!rawMapping || typeof rawMapping !== 'object') {
@@ -161,7 +195,7 @@ export function recordRoutes(key) {
       }
       const mapping = {}
       for (const field of mod.importFields) {
-        if (field.key === mod.zaField && req.user.role !== 'za') continue
+        if (zaOnlyFieldsFor(mod.key).includes(field.key) && req.user.role !== 'za') continue
         const value = rawMapping[field.key]
         if (value === undefined || value === null || value === '') continue
         const index = Number(value)
@@ -173,10 +207,63 @@ export function recordRoutes(key) {
       const result = await commitImport({
         key,
         token: String(req.body?.token || ''),
-        sheetName: req.body?.sheet,
+        sheetName: req.body?.sheet || req.body?.sheetName,
         mapping,
+        approvedBarangays: req.body?.approvedBarangays || [],
+        barangayMappings: req.body?.barangayMappings || {},
+        excludedRows: req.body?.excludedRows || [],
+        fillIns: req.body?.fillIns || [],
+        valueMappings: req.body?.valueMappings || {},
+        columnAnswers: req.body?.columnAnswers || {},
         user: req.user,
       })
+      res.json(result)
+    }),
+  )
+
+  router.post(
+    '/import/decisions/preview',
+    requireRole('za'),
+    wrap(async (req, res) => {
+      const result = await previewDecisionsImport({
+        key,
+        token: String(req.body?.token || ''),
+        sheetName: req.body?.sheet || req.body?.sheetName,
+        valueMappings: req.body?.valueMappings || {},
+        user: req.user,
+      })
+      res.json(result)
+    }),
+  )
+
+  router.post(
+    '/import/decisions/commit',
+    requireRole('za'),
+    wrap(async (req, res) => {
+      const result = await commitDecisionsImport({
+        key,
+        token: String(req.body?.token || ''),
+        sheetName: req.body?.sheet || req.body?.sheetName,
+        selectedRows: req.body?.selectedRows || [],
+        valueMappings: req.body?.valueMappings || {},
+        user: req.user,
+      })
+      res.json(result)
+    }),
+  )
+
+  router.get(
+    '/import/batches',
+    wrap(async (req, res) => {
+      res.json({ batches: listImportBatches(key, req.user) })
+    }),
+  )
+
+  router.post(
+    '/import/batches/:id/undo',
+    wrap(async (req, res) => {
+      const batchId = parseId(req.params.id)
+      const result = undoImportBatch({ key, batchId, user: req.user })
       res.json(result)
     }),
   )
@@ -217,7 +304,7 @@ export function recordRoutes(key) {
       const record = getRecord(key, id)
       if (!record) throw new HttpError(404, 'Record not found.')
       // Every record has a QR identity from its first save, drafts included.
-      res.json(await qrFor(mod, record, req))
+      res.json(await qrFor(key, record, { baseUrl: baseUrlFor(req), user: req.user }))
     }),
   )
 
@@ -225,6 +312,16 @@ export function recordRoutes(key) {
     '/',
     wrap(async (req, res) => {
       res.json(listRecords(key, req.query, req.user))
+    }),
+  )
+
+  router.get(
+    '/:id/import-source',
+    wrap(async (req, res) => {
+      const id = parseId(req.params.id)
+      const source = getImportSource(key, id, req.user)
+      if (!source) throw new HttpError(404, 'Import source not found.')
+      res.json(source)
     }),
   )
 
@@ -238,7 +335,8 @@ export function recordRoutes(key) {
         record: redactRecord(key, record, req.user),
         warnings: mod.warn(record),
         activity: activityFor(key, id, req.user),
-        qr: await qrFor(mod, record, req),
+        qr: await qrFor(key, record, { baseUrl: baseUrlFor(req), user: req.user }),
+        importSource: getImportSource(key, id, req.user),
       })
     }),
   )

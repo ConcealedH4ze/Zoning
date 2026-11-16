@@ -4,7 +4,7 @@ import { config } from './config.js'
 import { snapshotTo, timestampForFile } from './snapshot.js'
 import { createBaseline, tableExists } from './schema.js'
 
-export const LATEST_VERSION = 5
+export const LATEST_VERSION = 9
 
 function queryVersion(db) {
   const row = db.prepare('SELECT COALESCE(MAX(version), 0) AS version FROM schema_version').get()
@@ -261,6 +261,225 @@ const migrateItAdmin = {
   },
 }
 
+const migrateImportBatches = {
+  version: 6,
+  name: 'import batches, undo tracking, and legacy QR',
+  up(db) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS import_batches (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        module TEXT NOT NULL,
+        file_name TEXT NOT NULL,
+        file_hash TEXT NOT NULL,
+        sheet_name TEXT NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL,
+        imported_count INTEGER NOT NULL DEFAULT 0,
+        draft_count INTEGER NOT NULL DEFAULT 0,
+        duplicate_count INTEGER NOT NULL DEFAULT 0,
+        error_count INTEGER NOT NULL DEFAULT 0,
+        barangays_created INTEGER NOT NULL DEFAULT 0,
+        undone_at TEXT,
+        undone_by INTEGER REFERENCES users(id)
+      );
+      CREATE INDEX IF NOT EXISTS import_batches_module ON import_batches(module);
+      CREATE INDEX IF NOT EXISTS import_batches_hash ON import_batches(file_hash);
+
+      CREATE TABLE IF NOT EXISTS legacy_qr (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        module TEXT NOT NULL,
+        record_id INTEGER NOT NULL,
+        legacy_value TEXT NOT NULL UNIQUE,
+        source TEXT,
+        batch_id INTEGER REFERENCES import_batches(id),
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS legacy_qr_lookup ON legacy_qr(legacy_value);
+    `)
+    for (const table of ['locational_clearances', 'occupancy_permits', 'zoning_certificates']) {
+      addColumnIfMissing(db, table, 'import_batch_id', 'INTEGER REFERENCES import_batches(id)')
+      db.exec(`CREATE INDEX IF NOT EXISTS ${table}_import_batch ON ${table}(import_batch_id)`)
+    }
+  },
+}
+
+const migrateSalvageAndLegacyIssued = {
+  version: 7,
+  name: 'salvage pipeline, import_source, legacy_issued, and legacy QR keys',
+  up(db) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS import_source (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        module TEXT NOT NULL,
+        record_id INTEGER NOT NULL,
+        batch_id INTEGER REFERENCES import_batches(id),
+        sheet_name TEXT NOT NULL,
+        sheet_row INTEGER NOT NULL,
+        original_json TEXT NOT NULL,
+        issues_json TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS import_source_record ON import_source(module, record_id);
+      CREATE INDEX IF NOT EXISTS import_source_batch ON import_source(batch_id);
+    `)
+    addColumnIfMissing(
+      db,
+      'import_batches',
+      'kind',
+      "TEXT NOT NULL DEFAULT 'records' CHECK (kind IN ('records', 'decisions'))",
+    )
+    for (const table of ['locational_clearances', 'occupancy_permits', 'zoning_certificates']) {
+      addColumnIfMissing(db, table, 'legacy_issued', 'INTEGER NOT NULL DEFAULT 0')
+      addColumnIfMissing(db, table, 'legacy_issued_by', 'INTEGER REFERENCES users(id)')
+      addColumnIfMissing(db, table, 'legacy_issued_at', 'TEXT')
+    }
+    addColumnIfMissing(db, 'legacy_qr', 'canonical_key', 'TEXT')
+    addColumnIfMissing(db, 'legacy_qr', 'source_kind', 'TEXT')
+    db.exec('CREATE INDEX IF NOT EXISTS legacy_qr_canonical ON legacy_qr(canonical_key)')
+  },
+}
+
+const migrateAllInOne = {
+  version: 8,
+  name: 'receipt rows, QR tokens, certificate printing, reports and review queue',
+  up(db) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS payments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        module TEXT NOT NULL CHECK (module IN ('lc', 'op', 'zc')),
+        record_id INTEGER NOT NULL,
+        or_no TEXT,
+        or_date TEXT,
+        amount REAL,
+        raw_text TEXT,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS payments_record ON payments(module, record_id);
+      CREATE INDEX IF NOT EXISTS payments_or_no ON payments(or_no);
+
+      CREATE TABLE IF NOT EXISTS qr_tokens (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        token TEXT NOT NULL UNIQUE,
+        module TEXT NOT NULL CHECK (module IN ('lc', 'op', 'zc')),
+        record_id INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked', 'superseded')),
+        kind TEXT NOT NULL DEFAULT 'generated' CHECK (kind IN ('generated', 'legacy')),
+        legacy_value TEXT,
+        legacy_url TEXT,
+        created_at TEXT NOT NULL,
+        revoked_at TEXT,
+        revoked_by INTEGER REFERENCES users(id),
+        reason TEXT
+      );
+      CREATE INDEX IF NOT EXISTS qr_tokens_record ON qr_tokens(module, record_id);
+      CREATE INDEX IF NOT EXISTS qr_tokens_status ON qr_tokens(status);
+
+      CREATE TABLE IF NOT EXISTS certificate_layouts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL UNIQUE CHECK (kind IN ('lc', 'op', 'zc')),
+        page_width_mm REAL NOT NULL DEFAULT 210,
+        page_height_mm REAL NOT NULL DEFAULT 297,
+        background_path TEXT,
+        fields_json TEXT NOT NULL DEFAULT '[]',
+        notes TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS printer_profiles (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE,
+        offset_x_mm REAL NOT NULL DEFAULT 0,
+        offset_y_mm REAL NOT NULL DEFAULT 0,
+        is_default INTEGER NOT NULL DEFAULT 0,
+        notes TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS print_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        module TEXT NOT NULL CHECK (module IN ('lc', 'op', 'zc')),
+        record_id INTEGER NOT NULL,
+        printed_by INTEGER REFERENCES users(id),
+        printed_at TEXT NOT NULL,
+        is_reprint INTEGER NOT NULL DEFAULT 0,
+        reason TEXT,
+        printer_name TEXT,
+        offset_x_mm REAL NOT NULL DEFAULT 0,
+        offset_y_mm REAL NOT NULL DEFAULT 0,
+        layout_snapshot_json TEXT NOT NULL DEFAULT '{}'
+      );
+      CREATE INDEX IF NOT EXISTS print_logs_record ON print_logs(module, record_id);
+
+      CREATE TABLE IF NOT EXISTS record_issues (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        module TEXT NOT NULL CHECK (module IN ('lc', 'op', 'zc')),
+        record_id INTEGER,
+        category TEXT NOT NULL DEFAULT 'other',
+        field TEXT,
+        raw_value TEXT,
+        issue TEXT NOT NULL,
+        suggested_fix TEXT,
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved', 'dismissed')),
+        notes TEXT,
+        source TEXT,
+        created_at TEXT NOT NULL,
+        resolved_by INTEGER REFERENCES users(id),
+        resolved_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS record_issues_status ON record_issues(status);
+      CREATE INDEX IF NOT EXISTS record_issues_record ON record_issues(module, record_id);
+    `)
+
+    // One receipt row per existing record, from the legacy OR columns.
+    const stamp = new Date().toISOString()
+    const insert = db.prepare(
+      `INSERT INTO payments (module, record_id, or_no, or_date, amount, raw_text, sort_order, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, NULL, 0, ?, ?)`,
+    )
+    for (const [module, table] of Object.entries({
+      lc: 'locational_clearances',
+      op: 'occupancy_permits',
+      zc: 'zoning_certificates',
+    })) {
+      // Zoning certificates have no OR date column of their own.
+      const rows = db
+        .prepare(
+          `SELECT id, or_no, ${table === 'zoning_certificates' ? 'NULL' : 'or_date'} AS or_date, amount_paid
+             FROM ${table} WHERE deleted_at IS NULL`,
+        )
+        .all()
+      for (const row of rows) {
+        if (!row.or_no && !row.or_date && row.amount_paid === null) continue
+        insert.run(module, row.id, row.or_no || null, row.or_date || null, row.amount_paid, stamp, stamp)
+      }
+    }
+  },
+}
+
+const migrateAdaptabilityFoundation = {
+  version: 9,
+  name: 'immutable asset storage and adaptability foundation',
+  up(db) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS assets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        hash TEXT NOT NULL UNIQUE,
+        mime_type TEXT NOT NULL,
+        file_name TEXT NOT NULL,
+        file_size INTEGER NOT NULL,
+        created_by INTEGER REFERENCES users(id),
+        created_at TEXT NOT NULL,
+        notes TEXT
+      );
+      CREATE INDEX IF NOT EXISTS assets_hash ON assets(hash);
+    `)
+  },
+}
+
 const migrations = [
   {
     version: 1,
@@ -273,6 +492,10 @@ const migrations = [
   migrateDrafts,
   migrateQrPreference,
   migrateItAdmin,
+  migrateImportBatches,
+  migrateSalvageAndLegacyIssued,
+  migrateAllInOne,
+  migrateAdaptabilityFoundation,
 ]
 
 function backupBeforeMigration(db, fromVersion) {

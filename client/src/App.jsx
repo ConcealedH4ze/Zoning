@@ -18,7 +18,11 @@ import ChangePassword from './pages/ChangePassword.jsx'
 import Verify from './pages/Verify.jsx'
 import PrintLabel from './pages/PrintLabel.jsx'
 import HelpCheatSheet from './pages/HelpCheatSheet.jsx'
-import RecordSummary from './pages/RecordSummary.jsx'
+import Reports from './pages/Reports.jsx'
+import ReviewQueue from './pages/ReviewQueue.jsx'
+import PrintSettings from './pages/PrintSettings.jsx'
+import SearchResults from './pages/SearchResults.jsx'
+import PropertyTimeline from './pages/PropertyTimeline.jsx'
 import NotFound from './pages/NotFound.jsx'
 import SessionWarning from './components/SessionWarning.jsx'
 
@@ -64,6 +68,12 @@ function AuditOnly({ children }) {
   return children
 }
 
+function ZaOnly({ children }) {
+  const { user } = useAuth()
+  if (!user?.permissions?.canTunePrintLayout) return <Navigate to="/" replace />
+  return children
+}
+
 function SettingsOnly({ children }) {
   const { user } = useAuth()
   if (!user?.permissions?.canAccessSettings) return <Navigate to="/" replace />
@@ -83,17 +93,22 @@ export default function App() {
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Register />} />
       <Route path="/verify/:module/:id" element={<Verify />} />
+      <Route path="/v/:token" element={<Verify />} />
 
       <Route element={<RequireAuth />}>
         <Route path="/change-password" element={<ChangePassword />} />
         <Route path="/print/:module/:id" element={<RecordOnly><PrintLabel /></RecordOnly>} />
-        <Route path="/summary/:moduleKey/:id" element={<RecordOnly><RecordSummary /></RecordOnly>} />
 
         <Route element={<Shell />}>
           <Route index element={<Home />} />
           <Route path="admin" element={<AdminOnly><AdminHome /></AdminOnly>} />
           <Route path="audit" element={<AuditOnly><AuditLog /></AuditOnly>} />
           <Route path="help" element={<HelpCheatSheet />} />
+          <Route path="search" element={<RecordOnly><SearchResults /></RecordOnly>} />
+          <Route path="reports" element={<RecordOnly><Reports /></RecordOnly>} />
+          <Route path="review" element={<RecordOnly><ReviewQueue /></RecordOnly>} />
+          <Route path="printing" element={<ZaOnly><PrintSettings /></ZaOnly>} />
+          <Route path="timeline" element={<RecordOnly><PropertyTimeline /></RecordOnly>} />
 
           <Route element={<RecordOnly />}>
             <Route path="lc" element={<RecordList moduleKey="lc" />} />

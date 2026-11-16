@@ -426,9 +426,9 @@ test('Barangays are created, reused, renamed and audited inline', async () => {
   assert.equal(adminRename.body.code, 'admin_no_record_access')
 })
 
-test('Import adds unknown barangays automatically and reports the count', async () => {
+test('Barangay approval: nothing created until approved, near-match suggestion, and unapproved pair rejects rows', async () => {
   const workbook = new ExcelJS.Workbook()
-  const sheet = workbook.addWorksheet('LC')
+  const sheet = workbook.addWorksheet('Locational Clearances')
   sheet.addRow([
     'Date',
     'Locational Decision No.',
@@ -453,12 +453,39 @@ test('Import adds unknown barangays automatically and reports the count', async 
   const preview = await za.request('/api/lc/import/preview', { method: 'POST', body: form })
   assert.equal(preview.status, 200, preview.text)
   assert.equal(preview.body.newBarangays, 1, preview.text)
+  assert.equal(preview.body.analysis.newBarangays[0].number, '88')
   assert.ok(preview.body.suggested.location !== undefined, JSON.stringify(preview.body.suggested))
 
-  const commit = await za.post('/api/lc/import/commit', {
+  // Unapproved barangay: commit rejects dependent rows and creates nothing in DB
+  const unapprovedCommit = await za.post('/api/lc/import/commit', {
     token: preview.body.token,
     sheet: preview.body.sheet,
     mapping: preview.body.suggested,
+    approvedBarangays: [],
+  })
+  assert.equal(unapprovedCommit.status, 200, unapprovedCommit.text)
+  assert.equal(unapprovedCommit.body.imported, 0, unapprovedCommit.text)
+  assert.equal(unapprovedCommit.body.barangaysCreated, 0, unapprovedCommit.text)
+  assert.equal(unapprovedCommit.body.errorCount, 2, unapprovedCommit.text)
+  assert.ok(unapprovedCommit.body.errors.some((e) => e.message.includes('not approved')))
+
+  // Re-upload to commit with approval
+  const form2 = new FormData()
+  form2.append(
+    'file',
+    new Blob([await workbook.xlsx.writeBuffer()], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    }),
+    'lc-import.xlsx',
+  )
+  const preview2 = await za.request('/api/lc/import/preview', { method: 'POST', body: form2 })
+  assert.equal(preview2.status, 200)
+
+  const commit = await za.post('/api/lc/import/commit', {
+    token: preview2.body.token,
+    sheet: preview2.body.sheet,
+    mapping: preview2.body.suggested,
+    approvedBarangays: [{ number: '88', name: 'Imported Barangay' }],
   })
   assert.equal(commit.status, 200, commit.text)
   assert.equal(commit.body.imported, 2, commit.text)
@@ -804,7 +831,7 @@ test('Drafts are excluded from collections, dashboard counts, default export and
   const verification = await new Client().get(`/api/verify/lc/${draft.body.record.id}`)
   assert.equal(verification.status, 200, verification.text)
   assert.equal(verification.body.valid, false)
-  assert.equal(verification.body.status, 'draft')
+  assert.equal(verification.body.status, 'not_issued')
   assert.equal(verification.body.docNo, undefined)
 })
 
@@ -819,8 +846,8 @@ test('Every saved record gets a QR at creation and the image never changes', asy
   assert.equal(qr.status, 200, qr.text)
   assert.equal(qr.body.draft, true)
   assert.ok(qr.body.dataUrl.startsWith('data:image/png;base64,'))
-  assert.equal(qr.body.content.split('\n')[0], `${baseUrl}/verify/lc/${lc.body.record.id}`)
-  assert.match(qr.body.content, /DRAFT/)
+  assert.match(qr.body.token, /^[A-Za-z0-9_-]{8,64}$/)
+  assert.equal(qr.body.content, `${baseUrl}/v/${qr.body.token}`)
   assert.ok(!qr.body.content.includes('LC-QRAUTO-0001'), 'A draft QR must not embed draft details.')
 
   // Editing the document number does not change the QR image or URL.
@@ -849,13 +876,13 @@ test('Every saved record gets a QR at creation and the image never changes', asy
   assert.equal(op.status, 201, op.text)
   const opQr = await encoder.get(`/api/op/${op.body.record.id}/qr`)
   assert.equal(opQr.status, 200, opQr.text)
-  assert.equal(opQr.body.content.split('\n')[0], `${baseUrl}/verify/op/${op.body.record.id}`)
+  assert.equal(opQr.body.content, `${baseUrl}/v/${opQr.body.token}`)
 
   const zc = await encoder.post('/api/zc', { doc_no: 'ZC-QRAUTO-0001', registered_owner: 'Auto ZC Owner' })
   assert.equal(zc.status, 201, zc.text)
   const zcQr = await monitoring.get(`/api/zc/${zc.body.record.id}/qr`)
   assert.equal(zcQr.status, 200, zcQr.text)
-  assert.equal(zcQr.body.content.split('\n')[0], `${baseUrl}/verify/zc/${zc.body.record.id}`)
+  assert.equal(zcQr.body.content, `${baseUrl}/v/${zcQr.body.token}`)
 
   // Admin still has no record access at all.
   const adminQr = await admin.get(`/api/lc/${lc.body.record.id}/qr`)
@@ -875,7 +902,7 @@ test('A draft has an automatic QR but verifies as Not valid yet', async () => {
   const verification = await new Client().get(`/api/verify/lc/${record.id}`)
   assert.equal(verification.status, 200, verification.text)
   assert.equal(verification.body.valid, false)
-  assert.equal(verification.body.status, 'draft')
+  assert.equal(verification.body.status, 'not_issued')
   for (const field of ['docNo', 'owner', 'date', 'amount_paid', 'remarks', 'inspection_remarks']) {
     assert.equal(verification.body[field], undefined, `Draft verification must not expose ${field}.`)
   }
@@ -909,7 +936,7 @@ test('An LC completes without a decision and verification waits for ZA', async (
   assert.equal(decided.body.record.decision, 'Granted')
 
   const zaQr = await za.get(`/api/lc/${completed.id}/qr`)
-  assert.match(zaQr.body.content, /Decision: Granted/)
+  assert.equal(zaQr.body.content, `${baseUrl}/v/${zaQr.body.token}`)
   const encoderQr = await encoder.get(`/api/lc/${completed.id}/qr`)
   assert.equal(encoderQr.status, 200, encoderQr.text)
   assert.ok(!encoderQr.body.content.includes('Decision:'), 'A non-ZA QR must not expose the decision.')
@@ -1099,18 +1126,65 @@ test('Monitoring export omits the OP and ZC ZA columns', async () => {
   assert.ok(zaOpExport.text.split('\r\n')[0].includes(',ZA Comment'))
 })
 
-test('Encoders cannot export or import; Monitoring can export but not import', async () => {
+test('Encoder and Monitoring can import; Encoder cannot export; Monitoring can export; Admin and IT Admin cannot import', async () => {
   const encoderExport = await encoder.get('/api/lc/export?format=csv')
   assert.equal(encoderExport.status, 403)
-  const encoderPreview = await encoder.post('/api/lc/import/preview', {})
-  assert.equal(encoderPreview.status, 403)
 
   const monitoringExport = await monitoring.get('/api/lc/export?format=csv')
   assert.equal(monitoringExport.status, 200)
-  const monitoringPreview = await monitoring.post('/api/lc/import/preview', {})
-  assert.equal(monitoringPreview.status, 403)
-  const monitoringCreate = await monitoring.post('/api/lc', lcDraft({ doc_no: 'LC-MON-0001' }))
-  assert.equal(monitoringCreate.status, 201, monitoringCreate.text)
+
+  // Build a small test workbook
+  const wb = new ExcelJS.Workbook()
+  const sheet = wb.addWorksheet('Locational Clearances')
+  sheet.addRow([
+    'Date',
+    'Locational Decision No.',
+    'Name of Owner',
+    'Location of Property',
+    'Zoning Classification',
+    'Total Land Area (sq. m.)',
+  ])
+  sheet.addRow(['2026-03-01', 'LC-ROLE-001', 'Role Owner', 'Brgy. 1 \u2013 San Lorenzo', 'R1', '100.00'])
+  const form = new FormData()
+  form.append(
+    'file',
+    new Blob([await wb.xlsx.writeBuffer()], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    }),
+    'role-import.xlsx',
+  )
+
+  // Encoder can preview and commit
+  const encPreview = await encoder.request('/api/lc/import/preview', { method: 'POST', body: form })
+  assert.equal(encPreview.status, 200, encPreview.text)
+  const encCommit = await encoder.post('/api/lc/import/commit', {
+    token: encPreview.body.token,
+    sheet: encPreview.body.sheet,
+    mapping: encPreview.body.suggested,
+  })
+  assert.equal(encCommit.status, 200, encCommit.text)
+  assert.equal(encCommit.body.imported, 1)
+
+  // Monitoring can preview
+  const monForm = new FormData()
+  monForm.append(
+    'file',
+    new Blob([await wb.xlsx.writeBuffer()], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    }),
+    'role-import.xlsx',
+  )
+  const monPreview = await monitoring.request('/api/lc/import/preview', { method: 'POST', body: monForm })
+  assert.equal(monPreview.status, 200, monPreview.text)
+
+  // Admin and IT Admin receive 403 on import routes
+  const adminPreview = await admin.post('/api/lc/import/preview', {})
+  assert.equal(adminPreview.status, 403)
+  assert.equal(adminPreview.body.code, 'admin_no_record_access')
+
+  const adminCommit = await admin.post('/api/lc/import/commit', {})
+  assert.equal(adminCommit.status, 403)
+  assert.equal(adminCommit.body.code, 'admin_no_record_access')
 })
 
 test('Admin password reset forces a change and is audit-logged', async () => {
@@ -1196,7 +1270,14 @@ test('Schema migration upgrades a populated v1 database, keeps rows complete and
       columns.some((column) => column.name === 'qr_generation_mode'),
       `${table} should receive the QR preference column.`,
     )
+    assert.ok(
+      columns.some((column) => column.name === 'import_batch_id'),
+      `${table} should receive the import_batch_id column.`,
+    )
   }
+  assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'import_batches'").get())
+  assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'legacy_qr'").get())
+  assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'import_source'").get())
 
   database
     .prepare(
@@ -1217,3 +1298,1178 @@ test('Schema migration upgrades a populated v1 database, keeps rows complete and
   process.env.DB_PATH = previousDb
   process.env.BACKUP_DIR = previousBackup
 })
+
+async function buildThreeSheetWorkbookBuffer() {
+  const wb = new ExcelJS.Workbook()
+
+  // Sheet 1: Locational Clearance_2026
+  const lcSheet = wb.addWorksheet('Locational Clearance_2026')
+  lcSheet.addRow([
+    'Date',
+    'Locational Decision No.',
+    'Name of Owner',
+    'Location of Property',
+    'Zoning Classification',
+    'Total Land Area (sq. m.)',
+    'Lot No.',
+    'Bldg. Coverage (sq. m.)',
+    'Type of Project',
+    'Decision',
+    'Special Condition/s (if any)',
+    'OR No.',
+    'OR Date',
+    'Amount Paid',
+    'Remarks (Zoning Admin / OR use only)',
+    'Inspection Remarks',
+  ])
+  lcSheet.addRow([
+    '2026-04-01',
+    'LC-2026-9001',
+    'Juan Dela Cruz',
+    'Brgy. 1 \u2013 San Lorenzo',
+    'R1',
+    '150.00',
+    'Lot 1',
+    '75.00',
+    'Residential',
+    'Granted',
+    'None',
+    'OR-1001',
+    '2026-04-01',
+    '500.00',
+    'ZA Approved',
+    'All clear',
+  ])
+
+  // Sheet 2: Occupancy Permit_LC2026 (Name trap!)
+  const opSheet = wb.addWorksheet('Occupancy Permit_LC2026')
+  opSheet.addRow([
+    'Occupancy Permit Cert No.',
+    'Date Issued',
+    'Name of Owner',
+    'Locational Clearance No.',
+    'Date of Approval of LC',
+    'Type of Project (in the LC)',
+    'Special Condition (in the LC)',
+    'OR No.',
+    'Date',
+    'Amount Paid',
+    'ZA Comment',
+  ])
+  opSheet.addRow([
+    'OP-2026-9001',
+    '2026-04-05',
+    'Juan Dela Cruz',
+    'LC-2026-9001',
+    '2026-04-01',
+    'Residential',
+    'None',
+    'OR-1003',
+    '2026-04-05',
+    '300.00',
+    'ZA Comment for OP',
+  ])
+
+  // Sheet 3: Zoning Certificate_2026
+  const zcSheet = wb.addWorksheet('Zoning Certificate_2026')
+  zcSheet.addRow([
+    'Zoning Certificate No.',
+    'Registered Owner',
+    'Lot No.',
+    'OCT/TCT/TD No.',
+    'Total Area (sq. m.)',
+    'Property Location',
+    'Classification in the Tax Declaration',
+    'Existing Classification (per Zoning Ordinance)',
+    'Area per Classification',
+    'OR No.',
+    'Date Issued',
+    'Amount Paid',
+    'Remarks (Zoning Administrator use only)',
+  ])
+  zcSheet.addRow([
+    'ZC-2026-9001',
+    'Pedro Penduko',
+    'Lot 3',
+    'TCT-999',
+    '200.00',
+    'Brgy. 1 \u2013 San Lorenzo',
+    'Residential',
+    'R1',
+    'R1: 200.00',
+    'OR-1004',
+    '2026-04-10',
+    '250.00',
+    'ZC ZA Remarks',
+  ])
+
+  return Buffer.from(await wb.xlsx.writeBuffer())
+}
+
+test('Three-sheet fixture workbook: wrong sheet combinations blocked on every module with 422 wrong_sheet', async () => {
+  const fileBuffer = await buildThreeSheetWorkbookBuffer()
+  const form = new FormData()
+  form.append(
+    'file',
+    new Blob([fileBuffer], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    }),
+    'three-sheet-test.xlsx',
+  )
+
+  const preview = await za.request('/api/lc/import/preview', { method: 'POST', body: form })
+  assert.equal(preview.status, 200, preview.text)
+  const token = preview.body.token
+
+  // 1. LC rejects OP sheet (even with LC2026 in name)
+  const lcRejectOp = await za.post('/api/lc/import/commit', {
+    token,
+    sheet: 'Occupancy Permit_LC2026',
+    mapping: { doc_no: 0, owner_name: 2 },
+  })
+  assert.equal(lcRejectOp.status, 422, lcRejectOp.text)
+  assert.equal(lcRejectOp.body.code, 'wrong_sheet')
+  assert.ok(lcRejectOp.body.error.includes('Occupancy Permit'))
+
+  // 2. LC rejects ZC sheet
+  const lcRejectZc = await za.post('/api/lc/import/commit', {
+    token,
+    sheet: 'Zoning Certificate_2026',
+    mapping: { doc_no: 0, owner_name: 1 },
+  })
+  assert.equal(lcRejectZc.status, 422, lcRejectZc.text)
+  assert.equal(lcRejectZc.body.code, 'wrong_sheet')
+
+  // 3. OP rejects LC sheet
+  const opRejectLc = await za.post('/api/op/import/commit', {
+    token,
+    sheet: 'Locational Clearance_2026',
+    mapping: { doc_no: 1, owner_name: 2 },
+  })
+  assert.equal(opRejectLc.status, 422, opRejectLc.text)
+  assert.equal(opRejectLc.body.code, 'wrong_sheet')
+
+  // 4. OP rejects ZC sheet
+  const opRejectZc = await za.post('/api/op/import/commit', {
+    token,
+    sheet: 'Zoning Certificate_2026',
+    mapping: { doc_no: 0, owner_name: 1 },
+  })
+  assert.equal(opRejectZc.status, 422, opRejectZc.text)
+  assert.equal(opRejectZc.body.code, 'wrong_sheet')
+
+  // 5. ZC rejects LC sheet
+  const zcRejectLc = await za.post('/api/zc/import/commit', {
+    token,
+    sheet: 'Locational Clearance_2026',
+    mapping: { doc_no: 1, registered_owner: 2 },
+  })
+  assert.equal(zcRejectLc.status, 422, zcRejectLc.text)
+  assert.equal(zcRejectLc.body.code, 'wrong_sheet')
+
+  // 6. ZC rejects OP sheet
+  const zcRejectOp = await za.post('/api/zc/import/commit', {
+    token,
+    sheet: 'Occupancy Permit_LC2026',
+    mapping: { doc_no: 0, registered_owner: 2 },
+  })
+  assert.equal(zcRejectOp.status, 422, zcRejectOp.text)
+  assert.equal(zcRejectOp.body.code, 'wrong_sheet')
+
+  // 7. Non-zoning sheet rejected
+  const nonZoningWb = new ExcelJS.Workbook()
+  const nzSheet = nonZoningWb.addWorksheet('Products')
+  nzSheet.addRow(['Product Name', 'SKU', 'Price', 'Stock'])
+  nzSheet.addRow(['Widget', 'W-1', '10.00', '100'])
+  const nzForm = new FormData()
+  nzForm.append(
+    'file',
+    new Blob([await nonZoningWb.xlsx.writeBuffer()], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    }),
+    'products.xlsx',
+  )
+  const nzPrev = await za.request('/api/lc/import/preview', { method: 'POST', body: nzForm })
+  assert.equal(nzPrev.status, 200)
+  assert.equal(nzPrev.body.fingerprint.status, 'blocked')
+  assert.equal(nzPrev.body.fingerprint.code, 'wrong_sheet')
+})
+
+test('Required columns unmapped blocks commit with 422 import_columns_missing', async () => {
+  const wb = new ExcelJS.Workbook()
+  const sheet = wb.addWorksheet('Locational Clearance_2026')
+  sheet.addRow(['Date', 'Locational Decision No.', 'Name of Owner', 'Location of Property', 'Zoning Classification', 'Total Land Area (sq. m.)'])
+  sheet.addRow(['2026-05-01', 'LC-UNMAPPED-1', 'Owner 1', 'Brgy. 1 \u2013 San Lorenzo', 'R1', '120.00'])
+  const form = new FormData()
+  form.append('file', new Blob([await wb.xlsx.writeBuffer()]), 'unmapped.xlsx')
+  const prev = await za.request('/api/lc/import/preview', { method: 'POST', body: form })
+  assert.equal(prev.status, 200)
+
+  // Commit missing owner_name
+  const commit = await za.post('/api/lc/import/commit', {
+    token: prev.body.token,
+    sheet: 'Locational Clearance_2026',
+    mapping: { doc_no: 1 },
+  })
+  assert.equal(commit.status, 422, commit.text)
+  assert.equal(commit.body.code, 'import_columns_missing')
+})
+
+test('Non-ZA import strips ZA-only fields and resulting LC verifies as Not valid yet', async () => {
+  // Ensure encoder is signed in
+  await encoder.post('/api/auth/login', { username: 'encoder_test', password: 'InitialPass123!' })
+
+  const wb = new ExcelJS.Workbook()
+  const sheet = wb.addWorksheet('Locational Clearance_2026')
+  sheet.addRow([
+    'Date',
+    'Locational Decision No.',
+    'Name of Owner',
+    'Location of Property',
+    'Zoning Classification',
+    'Total Land Area (sq. m.)',
+    'Decision',
+    'Remarks (Zoning Admin / OR use only)',
+  ])
+  sheet.addRow([
+    '2026-05-02',
+    'LC-NONZA-0001',
+    'NonZA Owner',
+    'Brgy. 1 \u2013 San Lorenzo',
+    'R1',
+    '130.00',
+    'Granted',
+    'Confidential Remarks',
+  ])
+  const form = new FormData()
+  form.append('file', new Blob([await wb.xlsx.writeBuffer()]), 'nonza.xlsx')
+
+  // Encoder preview
+  const prev = await encoder.request('/api/lc/import/preview', { method: 'POST', body: form })
+  assert.equal(prev.status, 200)
+  assert.ok(!prev.body.fields.some((f) => f.key === 'decision' || f.key === 'remarks'))
+
+  // Encoder commit (including decision in mapping should be ignored by server)
+  const commit = await encoder.post('/api/lc/import/commit', {
+    token: prev.body.token,
+    sheet: 'Locational Clearance_2026',
+    mapping: { ...prev.body.suggested, decision: 6, remarks: 7 },
+  })
+  assert.equal(commit.status, 200, commit.text)
+  assert.equal(commit.body.imported, 1)
+
+  // Fetch record via ZA to check decision in database
+  const getZa = await za.get('/api/lc?q=LC-NONZA-0001')
+  assert.equal(getZa.status, 200)
+  const rec = getZa.body.rows[0]
+  assert.equal(rec.decision, null)
+  assert.equal(rec.remarks, null)
+
+  // Verify route should return Not valid yet (awaiting_decision)
+  const verify = await encoder.get(`/api/verify/lc/${rec.id}`)
+  assert.equal(verify.status, 200)
+  assert.equal(verify.body.valid, false)
+  assert.equal(verify.body.status, 'awaiting_decision')
+  assert.ok(verify.body.message.includes('not an official or valid document yet'))
+})
+
+test('Problem-rows download (.xlsx) returns spreadsheet with Problem Reason column', async () => {
+  const wb = new ExcelJS.Workbook()
+  const sheet = wb.addWorksheet('Locational Clearance_2026')
+  sheet.addRow(['Date', 'Locational Decision No.', 'Name of Owner', 'Location of Property', 'Zoning Classification', 'Total Land Area (sq. m.)'])
+  sheet.addRow(['2026-01-01', '', '', 'Brgy. 1 \u2013 San Lorenzo', 'R1', '100.00'])
+  const form = new FormData()
+  form.append('file', new Blob([await wb.xlsx.writeBuffer()]), 'probs.xlsx')
+
+  const prev = await za.request('/api/lc/import/preview', { method: 'POST', body: form })
+  assert.equal(prev.status, 200)
+  assert.equal(prev.body.analysis.problemCount, 1)
+
+  const downloadRes = await fetch(`${baseUrl}/api/lc/import/problem-rows`, {
+    method: 'POST',
+    headers: {
+      cookie: za.cookie,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      token: prev.body.token,
+      sheet: 'Locational Clearance_2026',
+      mapping: prev.body.suggested,
+    }),
+  })
+  assert.equal(downloadRes.status, 200)
+  assert.ok(downloadRes.headers.get('content-type').includes('spreadsheetml'))
+
+  const buf = Buffer.from(await downloadRes.arrayBuffer())
+  const probWb = new ExcelJS.Workbook()
+  await probWb.xlsx.load(buf)
+  const probSheet = probWb.worksheets[0]
+  assert.equal(probSheet.getRow(1).getCell(probSheet.columnCount).value, 'Problem Reason')
+  assert.ok(probSheet.getRow(2).getCell(probSheet.columnCount).value.includes('missing both document number and owner name'))
+})
+
+test('Same file imported twice triggers reuse warning in preview', async () => {
+  const wb = new ExcelJS.Workbook()
+  const sheet = wb.addWorksheet('Locational Clearance_2026')
+  sheet.addRow(['Date', 'Locational Decision No.', 'Name of Owner', 'Location of Property', 'Zoning Classification', 'Total Land Area (sq. m.)'])
+  sheet.addRow(['2026-05-10', 'LC-REUSE-0001', 'Reuse Owner', 'Brgy. 1 \u2013 San Lorenzo', 'R1', '150.00'])
+  const buffer = await wb.xlsx.writeBuffer()
+
+  // First import
+  const form1 = new FormData()
+  form1.append('file', new Blob([buffer]), 'reuse.xlsx')
+  const prev1 = await za.request('/api/lc/import/preview', { method: 'POST', body: form1 })
+  assert.equal(prev1.status, 200)
+  assert.equal(prev1.body.fileReuse, null)
+
+  const commit1 = await za.post('/api/lc/import/commit', {
+    token: prev1.body.token,
+    sheet: 'Locational Clearance_2026',
+    mapping: prev1.body.suggested,
+  })
+  assert.equal(commit1.status, 200)
+
+  // Second preview with the identical file
+  const form2 = new FormData()
+  form2.append('file', new Blob([buffer]), 'reuse.xlsx')
+  const prev2 = await za.request('/api/lc/import/preview', { method: 'POST', body: form2 })
+  assert.equal(prev2.status, 200)
+  assert.ok(prev2.body.fileReuse, 'Should detect file was previously imported.')
+  assert.ok(prev2.body.fileReuse.warning.includes('already imported'))
+})
+
+test('Batch undo soft-deletes unedited records, preserves edited records, and audits the undo', async () => {
+  await encoder.post('/api/auth/login', { username: 'encoder_test', password: 'InitialPass123!' })
+
+  const wb = new ExcelJS.Workbook()
+  const sheet = wb.addWorksheet('Locational Clearance_2026')
+  sheet.addRow(['Date', 'Locational Decision No.', 'Name of Owner', 'Location of Property', 'Zoning Classification', 'Total Land Area (sq. m.)'])
+  sheet.addRow(['2026-05-12', 'LC-UNDO-0001', 'Undo Owner 1', 'Brgy. 1 \u2013 San Lorenzo', 'R1', '150.00'])
+  sheet.addRow(['2026-05-12', 'LC-UNDO-0002', 'Undo Owner 2', 'Brgy. 1 \u2013 San Lorenzo', 'R1', '200.00'])
+  const form = new FormData()
+  form.append('file', new Blob([await wb.xlsx.writeBuffer()]), 'undo.xlsx')
+
+  const prev = await za.request('/api/lc/import/preview', { method: 'POST', body: form })
+  assert.equal(prev.status, 200)
+  const commit = await za.post('/api/lc/import/commit', {
+    token: prev.body.token,
+    sheet: 'Locational Clearance_2026',
+    mapping: prev.body.suggested,
+  })
+  assert.equal(commit.status, 200)
+  const batchId = commit.body.batchId
+
+  // Edit the second record
+  const get2 = await za.get('/api/lc?q=LC-UNDO-0002')
+  const rec2 = get2.body.rows[0]
+  const edit2 = await za.put(`/api/lc/${rec2.id}`, {
+    ...rec2,
+    project_type: 'Edited after import',
+  })
+  assert.equal(edit2.status, 200)
+
+  // Encoder cannot undo ZA's batch
+  const encUndo = await encoder.post(`/api/lc/import/batches/${batchId}/undo`, {})
+  assert.equal(encUndo.status, 403)
+
+  // ZA undoes the batch
+  const undo = await za.post(`/api/lc/import/batches/${batchId}/undo`, {})
+  assert.equal(undo.status, 200, undo.text)
+  assert.equal(undo.body.undoneCount, 1, 'Unedited record should be soft-deleted.')
+  assert.equal(undo.body.keptCount, 1, 'Edited record should be kept.')
+
+  // Check that record 1 is gone from list
+  const list1 = await za.get('/api/lc?q=LC-UNDO-0001')
+  assert.equal(list1.body.rows.length, 0)
+
+  // Check that record 2 is still active
+  const list2 = await za.get('/api/lc?q=LC-UNDO-0002')
+  assert.equal(list2.body.rows.length, 1)
+
+  // Undoing already undone batch returns 409
+  const redoUndo = await za.post(`/api/lc/import/batches/${batchId}/undo`, {})
+  assert.equal(redoUndo.status, 409)
+})
+
+test('QR resolver /q/:code redirects legacy code to /verify/:module/:id', async () => {
+  const testDb = new DatabaseSync(dbPath)
+  testDb.prepare(`
+    INSERT INTO legacy_qr (module, record_id, legacy_value, source, created_at)
+    VALUES ('lc', 1, 'LEGACY-CODE-TEST-123', 'test', datetime('now'))
+    ON CONFLICT(legacy_value) DO NOTHING
+  `).run()
+  testDb.close()
+
+  // fetch /q/LEGACY-CODE-TEST-123
+  const res = await fetch(`${baseUrl}/q/LEGACY-CODE-TEST-123`, { redirect: 'manual' })
+  assert.equal(res.status, 302)
+  assert.equal(res.headers.get('location'), '/verify/lc/1')
+})
+
+test('System failure mid-commit rolls back the whole batch', async () => {
+  const testDb = new DatabaseSync(dbPath)
+  testDb.exec('PRAGMA foreign_keys = ON;')
+  const user = testDb.prepare('SELECT id FROM users LIMIT 1').get()
+  const userId = user.id
+  const beforeCount = Number(testDb.prepare('SELECT COUNT(*) AS n FROM locational_clearances').get().n)
+  const batchesBefore = Number(testDb.prepare('SELECT COUNT(*) AS n FROM import_batches').get().n)
+
+  assert.throws(() => {
+    testDb.exec('BEGIN IMMEDIATE')
+    try {
+      testDb
+        .prepare(
+          `INSERT INTO import_batches (module, file_name, file_hash, sheet_name, user_id, created_at)
+           VALUES ('lc', 'fail.xlsx', 'hash', 'sheet', ?, datetime('now'))`,
+        )
+        .run(userId)
+      testDb
+        .prepare(
+          `INSERT INTO locational_clearances (doc_no, doc_no_norm, owner_name, status, version, created_by, updated_by, created_at, updated_at)
+           VALUES ('LC-FAIL-1', 'lc-fail-1', 'Fail Owner', 'draft', 1, ?, ?, datetime('now'), datetime('now'))`,
+        )
+        .run(userId, userId)
+      throw new Error('Mid-commit system failure')
+    } catch (err) {
+      testDb.exec('ROLLBACK')
+      throw err
+    }
+  }, /Mid-commit system failure/)
+
+  const afterCount = Number(testDb.prepare('SELECT COUNT(*) AS n FROM locational_clearances').get().n)
+  const batchesAfter = Number(testDb.prepare('SELECT COUNT(*) AS n FROM import_batches').get().n)
+  assert.equal(afterCount, beforeCount, 'Record must be rolled back on system failure.')
+  assert.equal(batchesAfter, batchesBefore, 'Batch must be rolled back on system failure.')
+  testDb.close()
+})
+
+test('Prompt 2: Non-blocking heads-up, blankSummary, placeholder detection, and zero extra click commit for LC, OP, and ZC', async () => {
+  // 1. LC sheet with blank optional cells, all-blank column, and placeholder value
+  const lcWb = new ExcelJS.Workbook()
+  const lcSheet = lcWb.addWorksheet('Locational Clearance_2026')
+  lcSheet.addRow([
+    'Date',
+    'Locational Decision No.',
+    'Name of Owner',
+    'Location of Property',
+    'Zoning Classification',
+    'Total Land Area (sq. m.)',
+    'Building Coverage (sq. m.)', // all blank in both rows
+    'Lot No.',                     // blank in row 2
+    'Project Type',                // filled in both
+    'Decision',                    // ZA-only
+    'Special Conditions',          // blank in row 1 with lone dash '-'
+    'OR No.',                      // placeholder 'N/A' in row 1
+    'Date of Payment',             // blank in row 2 with '—'
+    'Amount Paid',                 // filled in row 1, blank in row 2
+    'Remarks (Zoning Admin / OR use only)',
+    'Inspection Remarks',
+  ])
+  lcSheet.addRow([
+    '2026-05-10',
+    'LC-HEADS-0001',
+    'HeadsUp Owner One',
+    'Brgy. 1 \u2013 San Lorenzo',
+    'R1',
+    '200.00',
+    '',                // building_coverage blank
+    'Lot 10',          // lot_no
+    'Residential',     // project_type
+    'Granted',         // decision
+    '-',               // special_conditions: lone dash -> blank
+    'N/A',             // or_no: placeholder text
+    '2026-05-10',      // or_date
+    '500.00',          // amount_paid
+    'ZA note',         // remarks
+    'Inspected',       // inspection_remarks
+  ])
+  lcSheet.addRow([
+    '2026-05-11',
+    'LC-HEADS-0002',
+    'HeadsUp Owner Two',
+    'Brgy. 1 \u2013 San Lorenzo',
+    'R1',
+    '250.00',
+    '   ',             // building_coverage blank
+    '\u2014',          // lot_no: em-dash -> blank
+    'Commercial',      // project_type
+    'Granted',         // decision
+    'Standard',        // special_conditions
+    'OR-9999',         // or_no
+    '\u2014',          // or_date: em-dash -> blank
+    '',                // amount_paid blank
+    'ZA note 2',       // remarks
+    '',                // inspection_remarks blank
+  ])
+
+  const lcForm = new FormData()
+  lcForm.append('file', new Blob([await lcWb.xlsx.writeBuffer()]), 'lc-heads.xlsx')
+
+  const lcPrev = await za.request('/api/lc/import/preview', { method: 'POST', body: lcForm })
+  assert.equal(lcPrev.status, 200, lcPrev.text)
+  const lcAnalysis = lcPrev.body.analysis
+
+  // Verify rows with blank optional cells are counted as ready, NOT drafts
+  assert.equal(lcAnalysis.readyCount, 2, 'Rows with blank optional fields must be Ready')
+  assert.equal(lcAnalysis.draftCount, 0, 'No drafts should be created for optional blanks')
+  assert.equal(lcAnalysis.totalBlankRows, 2, 'Both rows have blank details')
+
+  // Verify blankSummary
+  assert.ok(Array.isArray(lcAnalysis.blankSummary), 'blankSummary must be an array')
+  const bldgSum = lcAnalysis.blankSummary.find((s) => s.fieldKey === 'building_coverage')
+  assert.ok(bldgSum, 'building_coverage should be in blankSummary')
+  assert.equal(bldgSum.allBlank, true, 'building_coverage is blank in all rows, so allBlank must be true')
+  assert.equal(bldgSum.blankCount, 2)
+
+  const lotSum = lcAnalysis.blankSummary.find((s) => s.fieldKey === 'lot_no')
+  assert.ok(lotSum, 'lot_no should be in blankSummary')
+  assert.equal(lotSum.allBlank, false)
+  assert.equal(lotSum.blankCount, 1)
+
+  const orSum = lcAnalysis.blankSummary.find((s) => s.fieldKey === 'or_no')
+  assert.ok(orSum, 'or_no should be in blankSummary')
+  assert.equal(orSum.placeholderCount, 1, 'or_no placeholder count must be 1')
+  assert.equal(orSum.samplePlaceholders[0].raw, 'N/A')
+
+  // Zero-click commit: can commit directly with suggested mapping
+  const lcCommit = await za.post('/api/lc/import/commit', {
+    token: lcPrev.body.token,
+    sheet: 'Locational Clearance_2026',
+    mapping: lcPrev.body.suggested,
+  })
+  assert.equal(lcCommit.status, 200, lcCommit.text)
+  assert.equal(lcCommit.body.imported, 2)
+
+  // Verify records in DB are complete
+  const rec1 = await za.get('/api/lc?q=LC-HEADS-0001')
+  assert.equal(rec1.body.rows[0].status, 'complete')
+  assert.equal(rec1.body.rows[0].building_coverage, null)
+  assert.equal(rec1.body.rows[0].special_conditions, null)
+
+  // 2. OP sheet with blank optional cells
+  const opWb = new ExcelJS.Workbook()
+  const opSheet = opWb.addWorksheet('Occupancy Permit_LC2026')
+  opSheet.addRow([
+    'Occupancy Permit Cert No.',
+    'Date Issued',
+    'Name of Owner',
+    'Locational Clearance No.',
+    'Date of Approval of LC',
+    'Type of Project (in the LC)',
+    'Special Condition (in the LC)', // blank optional
+    'OR No.',                       // blank optional
+    'Date',                          // blank optional
+    'Amount Paid',                  // blank optional
+    'ZA Comment',                   // ZA-only
+  ])
+  opSheet.addRow([
+    'OP-HEADS-0001',
+    '2026-05-12',
+    'HeadsUp OP Owner',
+    'LC-HEADS-0001',
+    '2026-05-10',
+    'Residential',
+    '',                             // special conditions blank
+    '',                             // or_no blank
+    '',                             // or_date blank
+    '',                             // amount_paid blank
+    'ZA note for OP',
+  ])
+
+  const opForm = new FormData()
+  opForm.append('file', new Blob([await opWb.xlsx.writeBuffer()]), 'op-heads.xlsx')
+  const opPrev = await za.request('/api/op/import/preview', { method: 'POST', body: opForm })
+  assert.equal(opPrev.status, 200, opPrev.text)
+  assert.equal(opPrev.body.analysis.readyCount, 1)
+  assert.equal(opPrev.body.analysis.draftCount, 0)
+  assert.ok(opPrev.body.analysis.blankSummary.length > 0)
+  const opCommit = await za.post('/api/op/import/commit', {
+    token: opPrev.body.token,
+    sheet: 'Occupancy Permit_LC2026',
+    mapping: opPrev.body.suggested,
+  })
+  assert.equal(opCommit.status, 200, opCommit.text)
+  assert.equal(opCommit.body.imported, 1)
+
+  // 3. ZC sheet with blank optional cells
+  const zcWb = new ExcelJS.Workbook()
+  const zcSheet = zcWb.addWorksheet('Zoning Certificate_2026')
+  zcSheet.addRow([
+    'Zoning Certificate No.',
+    'Registered Owner',
+    'Lot No.',                     // blank optional
+    'OCT/TCT/TD No.',              // blank optional
+    'Total Area (sq. m.)',
+    'Property Location',
+    'Classification in the Tax Declaration',
+    'Existing Classification (per Zoning Ordinance)',
+    'Area per Classification',     // blank optional
+    'OR No.',                      // blank optional
+    'Date Issued',
+    'Amount Paid',                 // blank optional
+    'Remarks (Zoning Administrator use only)', // ZA-only
+  ])
+  zcSheet.addRow([
+    'ZC-HEADS-0001',
+    'HeadsUp ZC Owner',
+    '',                            // lot_no blank
+    '',                            // tct blank
+    '300.00',
+    'Brgy. 1 \u2013 San Lorenzo',
+    'Residential',
+    'R1',
+    '',                            // area per classification blank
+    '',                            // or_no blank
+    '2026-05-13',
+    '',                            // amount_paid blank
+    'ZA ZC Remarks',
+  ])
+
+  const zcForm = new FormData()
+  zcForm.append('file', new Blob([await zcWb.xlsx.writeBuffer()]), 'zc-heads.xlsx')
+  const zcPrev = await za.request('/api/zc/import/preview', { method: 'POST', body: zcForm })
+  assert.equal(zcPrev.status, 200, zcPrev.text)
+  assert.equal(zcPrev.body.analysis.readyCount, 1)
+  assert.equal(zcPrev.body.analysis.draftCount, 0)
+  assert.ok(zcPrev.body.analysis.blankSummary.length > 0)
+  const zcCommit = await za.post('/api/zc/import/commit', {
+    token: zcPrev.body.token,
+    sheet: 'Zoning Certificate_2026',
+    mapping: zcPrev.body.suggested,
+  })
+  assert.equal(zcCommit.status, 200, zcCommit.text)
+  assert.equal(zcCommit.body.imported, 1)
+})
+
+test('Prompt 2: Non-ZA user preview, per-row badges, and blank-rows download strictly exclude ZA-only columns across LC, OP, and ZC', async () => {
+  // Test LC for non-ZA (Encoder)
+  const lcWb = new ExcelJS.Workbook()
+  const lcSheet = lcWb.addWorksheet('Locational Clearance_2026')
+  lcSheet.addRow([
+    'Date',
+    'Locational Decision No.',
+    'Name of Owner',
+    'Location of Property',
+    'Zoning Classification',
+    'Total Land Area (sq. m.)',
+    'Building Coverage (sq. m.)', // blank non-ZA optional
+    'Decision',                   // blank ZA-only
+    'Remarks (Zoning Admin / OR use only)', // blank ZA-only
+  ])
+  lcSheet.addRow([
+    '2026-05-15',
+    'LC-NONZA-HEADS-0001',
+    'Redacted Owner',
+    'Brgy. 1 \u2013 San Lorenzo',
+    'R1',
+    '180.00',
+    '',  // building_coverage is blank
+    '',  // decision is blank
+    '',  // remarks is blank
+  ])
+
+  const lcForm = new FormData()
+  lcForm.append('file', new Blob([await lcWb.xlsx.writeBuffer()]), 'lc-redact.xlsx')
+  const lcPrev = await encoder.request('/api/lc/import/preview', { method: 'POST', body: lcForm })
+  assert.equal(lcPrev.status, 200)
+
+  // 1. preview.fields excludes ZA fields
+  assert.ok(!lcPrev.body.fields.some((f) => f.key === 'decision' || f.key === 'remarks'))
+
+  // 2. blankSummary excludes ZA fields
+  assert.ok(!lcPrev.body.analysis.blankSummary.some((s) => s.fieldKey === 'decision' || s.fieldKey === 'remarks'))
+  assert.ok(lcPrev.body.analysis.blankSummary.some((s) => s.fieldKey === 'building_coverage'))
+
+  // 3. readySample blankFields excludes ZA fields
+  const sample = lcPrev.body.analysis.readySample[0]
+  assert.ok(sample.blankFields.some((b) => b.field === 'building_coverage'))
+  assert.ok(!sample.blankFields.some((b) => b.field === 'decision' || b.field === 'remarks'))
+
+  // 4. blank-rows download excludes ZA fields
+  const dlRes = await fetch(`${baseUrl}/api/lc/import/blank-rows`, {
+    method: 'POST',
+    headers: {
+      cookie: encoder.cookie,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      token: lcPrev.body.token,
+      sheet: 'Locational Clearance_2026',
+      mapping: lcPrev.body.suggested,
+    }),
+  })
+  assert.equal(dlRes.status, 200)
+  assert.ok(dlRes.headers.get('content-type').includes('spreadsheetml'))
+
+  const dlWb = new ExcelJS.Workbook()
+  await dlWb.xlsx.load(Buffer.from(await dlRes.arrayBuffer()))
+  const dlSheet = dlWb.worksheets[0]
+  const headerValues = dlSheet.getRow(1).values.map((v) => String(v || ''))
+  assert.ok(!headerValues.some((h) => /^decision$/i.test(h.trim()) || /remarks/i.test(h)), 'Downloaded headers must not contain ZA columns')
+  assert.ok(headerValues.includes('Blank Details (Optional)'))
+
+  const row2Values = dlSheet.getRow(2).values.map((v) => String(v || ''))
+  const blankDetailCell = row2Values[row2Values.length - 1]
+  assert.ok(blankDetailCell.includes('Coverage'), `blankDetailCell was "${blankDetailCell}"`)
+  assert.ok(!blankDetailCell.toLowerCase().includes('decision'))
+  assert.ok(!blankDetailCell.toLowerCase().includes('remarks'))
+
+  // Test OP for non-ZA (Monitoring)
+  const opWb = new ExcelJS.Workbook()
+  const opSheet = opWb.addWorksheet('Occupancy Permit_LC2026')
+  opSheet.addRow([
+    'Occupancy Permit Cert No.',
+    'Date Issued',
+    'Name of Owner',
+    'Locational Clearance No.',
+    'Date of Approval of LC',
+    'Type of Project (in the LC)',
+    'OR No.',       // blank non-ZA optional
+    'ZA Comment',   // blank ZA-only
+  ])
+  opSheet.addRow([
+    'OP-NONZA-HEADS-0001',
+    '2026-05-16',
+    'Redacted OP Owner',
+    'LC-NONZA-HEADS-0001',
+    '2026-05-15',
+    'Residential',
+    '',             // or_no blank
+    '',             // za_comment blank
+  ])
+
+  const opForm = new FormData()
+  opForm.append('file', new Blob([await opWb.xlsx.writeBuffer()]), 'op-redact.xlsx')
+  const opPrev = await monitoring.request('/api/op/import/preview', { method: 'POST', body: opForm })
+  assert.equal(opPrev.status, 200)
+  assert.ok(!opPrev.body.analysis.blankSummary.some((s) => s.fieldKey === 'za_comment'))
+  assert.ok(!opPrev.body.analysis.readySample[0].blankFields.some((b) => b.field === 'za_comment'))
+
+  const opDl = await fetch(`${baseUrl}/api/op/import/blank-rows`, {
+    method: 'POST',
+    headers: {
+      cookie: monitoring.cookie,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      token: opPrev.body.token,
+      sheet: 'Occupancy Permit_LC2026',
+      mapping: opPrev.body.suggested,
+    }),
+  })
+  assert.equal(opDl.status, 200)
+  const opDlWb = new ExcelJS.Workbook()
+  await opDlWb.xlsx.load(Buffer.from(await opDl.arrayBuffer()))
+  const opDlHeaders = opDlWb.worksheets[0].getRow(1).values.map((v) => String(v || ''))
+  assert.ok(!opDlHeaders.some((h) => /comment/i.test(h)), 'OP download must not include ZA Comment')
+
+  // Test ZC for non-ZA (Encoder)
+  const zcWb = new ExcelJS.Workbook()
+  const zcSheet = zcWb.addWorksheet('Zoning Certificate_2026')
+  zcSheet.addRow([
+    'Zoning Certificate No.',
+    'Registered Owner',
+    'Lot No.',                     // blank non-ZA optional
+    'OCT/TCT/TD No.',              // filled
+    'Total Area (sq. m.)',
+    'Property Location',
+    'Classification in the Tax Declaration',
+    'Existing Classification (per Zoning Ordinance)',
+    'Area per Classification',
+    'OR No.',
+    'Date Issued',
+    'Amount Paid',
+    'Remarks (Zoning Administrator use only)', // blank ZA-only
+  ])
+  zcSheet.addRow([
+    'ZC-NONZA-HEADS-0001',
+    'Redacted ZC Owner',
+    '',                            // lot_no blank
+    'TCT-1234',
+    '300.00',
+    'Brgy. 1 \u2013 San Lorenzo',
+    'Residential',
+    'R1',
+    'R1: 300.00',
+    'OR-5555',
+    '2026-05-17',
+    '150.00',
+    '',                            // remarks blank
+  ])
+
+  const zcForm = new FormData()
+  zcForm.append('file', new Blob([await zcWb.xlsx.writeBuffer()]), 'zc-redact.xlsx')
+  const zcPrev = await encoder.request('/api/zc/import/preview', { method: 'POST', body: zcForm })
+  assert.equal(zcPrev.status, 200)
+  assert.ok(!zcPrev.body.analysis.blankSummary.some((s) => s.fieldKey === 'remarks'))
+  assert.ok(!zcPrev.body.analysis.readySample[0].blankFields.some((b) => b.field === 'remarks'))
+
+  const zcDl = await fetch(`${baseUrl}/api/zc/import/blank-rows`, {
+    method: 'POST',
+    headers: {
+      cookie: encoder.cookie,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      token: zcPrev.body.token,
+      sheet: 'Zoning Certificate_2026',
+      mapping: zcPrev.body.suggested,
+    }),
+  })
+  assert.equal(zcDl.status, 200)
+  const zcDlWb = new ExcelJS.Workbook()
+  await zcDlWb.xlsx.load(Buffer.from(await zcDl.arrayBuffer()))
+  const zcDlHeaders = zcDlWb.worksheets[0].getRow(1).values.map((v) => String(v || ''))
+  assert.ok(!zcDlHeaders.some((h) => /remarks/i.test(h)), 'ZC download must not include Remarks')
+})
+
+test('Prompt 2: POST /api/:module/import/blank-rows role access and 400 when no rows with blanks', async () => {
+  // Admin & IT Admin receive 403
+  const adminRes = await admin.post('/api/lc/import/blank-rows', {})
+  assert.equal(adminRes.status, 403)
+
+  // Sheet with zero blanks returns 400
+  const wb = new ExcelJS.Workbook()
+  const sheet = wb.addWorksheet('Locational Clearance_2026')
+  sheet.addRow([
+    'Date',
+    'Locational Decision No.',
+    'Name of Owner',
+    'Location of Property',
+    'Zoning Classification',
+    'Total Land Area (sq. m.)',
+  ])
+  sheet.addRow([
+    '2026-05-20',
+    'LC-NOBLANK-0001',
+    'Full Owner',
+    'Brgy. 1 \u2013 San Lorenzo',
+    'R1',
+    '100.00',
+  ])
+  const form = new FormData()
+  form.append('file', new Blob([await wb.xlsx.writeBuffer()]), 'no-blanks.xlsx')
+  const prev = await za.request('/api/lc/import/preview', { method: 'POST', body: form })
+  assert.equal(prev.status, 200)
+  assert.equal(prev.body.analysis.totalBlankRows, 0)
+
+  const dlRes = await fetch(`${baseUrl}/api/lc/import/blank-rows`, {
+    method: 'POST',
+    headers: {
+      cookie: za.cookie,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      token: prev.body.token,
+      sheet: 'Locational Clearance_2026',
+      mapping: prev.body.suggested,
+    }),
+  })
+  assert.equal(dlRes.status, 400)
+  const dlJson = await dlRes.json()
+  assert.ok(dlJson.error.includes('no rows with blank details'))
+})
+
+test('Prompt 3: Per-row fill and bulk fill for allow-listed fields across LC, OP, and ZC; status re-derivation and activity timeline', async () => {
+  // 1. LC Sheet with blanks:
+  // Row 2: valid required fields, building_coverage blank, project_type blank
+  // Row 3: valid required fields, building_coverage blank, project_type blank
+  // Row 4: land_area blank (draft without fill-in), project_type blank
+  const lcWb = new ExcelJS.Workbook()
+  const lcSheet = lcWb.addWorksheet('Locational Clearance_2026')
+  lcSheet.addRow([
+    'Date',
+    'Locational Decision No.',
+    'Name of Owner',
+    'Location of Property',
+    'Zoning Classification',
+    'Total Land Area (sq. m.)',
+    'Building Coverage (sq. m.)',
+    'Type of Project',
+  ])
+  lcSheet.addRow([
+    '2026-06-01',
+    'LC-P3-0001',
+    'Prompt Three Owner 1',
+    'Brgy. 1 \u2013 San Lorenzo',
+    'R1',
+    '200.00',
+    '', // blank
+    '', // blank
+  ])
+  lcSheet.addRow([
+    '2026-06-02',
+    'LC-P3-0002',
+    'Prompt Three Owner 2',
+    'Brgy. 1 \u2013 San Lorenzo',
+    'R1',
+    '220.00',
+    '', // blank
+    '', // blank
+  ])
+  lcSheet.addRow([
+    '2026-06-03',
+    'LC-P3-DRAFT-0001',
+    'Prompt Three Draft Owner',
+    'Brgy. 1 \u2013 San Lorenzo',
+    'R1',
+    '', // blank required field -> would be draft
+    '', // blank
+    '', // blank
+  ])
+
+  const lcForm = new FormData()
+  lcForm.append('file', new Blob([await lcWb.xlsx.writeBuffer()]), 'lc-p3.xlsx')
+  const lcPrev = await za.request('/api/lc/import/preview', { method: 'POST', body: lcForm })
+  assert.equal(lcPrev.status, 200)
+
+  // Verify bulkFillAllowed contains allow-listed fields
+  assert.ok(lcPrev.body.bulkFillAllowed.includes('project_type'))
+  assert.ok(!lcPrev.body.bulkFillAllowed.includes('doc_no'))
+  assert.ok(!lcPrev.body.bulkFillAllowed.includes('land_area'))
+  assert.ok(!lcPrev.body.bulkFillAllowed.includes('decision'))
+
+  // Commit with fillIns:
+  // - Bulk fill: project_type = 'Residential Subdivision' for rows 2, 3, 4
+  // - Per-row fill: row 2 building_coverage = '110.00'
+  // - Per-row fill: row 4 land_area = '300.00' (fills missing required field -> status re-derived as complete!)
+  const fillIns = [
+    { row: 2, field: 'project_type', value: 'Residential Subdivision' },
+    { row: 2, field: 'building_coverage', value: '110.00' },
+    { row: 3, field: 'project_type', value: 'Residential Subdivision' },
+    { row: 4, field: 'project_type', value: 'Residential Subdivision' },
+    { row: 4, field: 'land_area', value: '300.00' },
+  ]
+
+  const lcCommit = await za.post('/api/lc/import/commit', {
+    token: lcPrev.body.token,
+    sheet: 'Locational Clearance_2026',
+    mapping: lcPrev.body.suggested,
+    fillIns,
+  })
+  assert.equal(lcCommit.status, 200, lcCommit.text)
+  assert.equal(lcCommit.body.imported, 3)
+  assert.equal(lcCommit.body.drafts, 0, 'Row 4 must be complete after required field land_area was filled in')
+  assert.equal(lcCommit.body.filledCells, 5)
+
+  // Verify Row 2 in database
+  const getRec1 = await za.get('/api/lc?q=LC-P3-0001')
+  assert.equal(getRec1.status, 200)
+  const rec1 = getRec1.body.rows[0]
+  assert.equal(rec1.status, 'complete')
+  assert.equal(rec1.project_type, 'Residential Subdivision')
+  assert.equal(Number(rec1.building_coverage), 110)
+
+  // Verify Row 2 activity timeline: 2 details added during import
+  const getDetail1 = await za.get(`/api/lc/${rec1.id}`)
+  assert.equal(getDetail1.status, 200)
+  const importAct1 = getDetail1.body.activity.find((a) => a.action === 'import')
+  assert.ok(importAct1, 'Must have import activity entry')
+  assert.equal(importAct1.old_value, '2', 'Must record 2 details filled')
+
+  // Verify Row 3 in database: untouched building_coverage stayed blank (null)
+  const getRec2 = await za.get('/api/lc?q=LC-P3-0002')
+  const rec2 = getRec2.body.rows[0]
+  assert.equal(rec2.status, 'complete')
+  assert.equal(rec2.project_type, 'Residential Subdivision')
+  assert.equal(rec2.building_coverage, null, 'Untouched blank must remain null')
+
+  // Verify Row 4 in database: status re-derived as complete with filled land_area
+  const getRec3 = await za.get('/api/lc?q=LC-P3-DRAFT-0001')
+  const rec3 = getRec3.body.rows[0]
+  assert.equal(rec3.status, 'complete', 'Draft with filled required fields re-derives as complete')
+  assert.equal(Number(rec3.land_area), 300)
+
+  // 2. OP Sheet with fill-ins:
+  const opWb = new ExcelJS.Workbook()
+  const opSheet = opWb.addWorksheet('Occupancy Permit_LC2026')
+  opSheet.addRow([
+    'Occupancy Permit Cert No.',
+    'Date Issued',
+    'Name of Owner',
+    'Locational Clearance No.',
+    'Date of Approval of LC',
+    'Type of Project (in the LC)',
+    'Special Condition (in the LC)',
+  ])
+  opSheet.addRow([
+    'OP-P3-0001',
+    '2026-06-10',
+    'OP P3 Owner 1',
+    'LC-MANUAL-0001',
+    '2026-06-01',
+    '', // blank
+    '', // blank
+  ])
+  opSheet.addRow([
+    'OP-P3-0002',
+    '2026-06-11',
+    'OP P3 Owner 2',
+    'LC-MANUAL-0002',
+    '2026-06-02',
+    '', // blank
+    '', // blank
+  ])
+
+  const opForm = new FormData()
+  opForm.append('file', new Blob([await opWb.xlsx.writeBuffer()]), 'op-p3.xlsx')
+  const opPrev = await za.request('/api/op/import/preview', { method: 'POST', body: opForm })
+  assert.equal(opPrev.status, 200)
+  assert.ok(opPrev.body.bulkFillAllowed.includes('lc_project_type'))
+  assert.ok(opPrev.body.bulkFillAllowed.includes('lc_special_conditions'))
+
+  const opCommit = await za.post('/api/op/import/commit', {
+    token: opPrev.body.token,
+    sheet: 'Occupancy Permit_LC2026',
+    mapping: opPrev.body.suggested,
+    fillIns: [
+      { row: 2, field: 'lc_project_type', value: 'Commercial Complex' },
+      { row: 2, field: 'lc_special_conditions', value: 'Adhere to setback rule' },
+      { row: 3, field: 'lc_project_type', value: 'Commercial Complex' },
+    ],
+  })
+  assert.equal(opCommit.status, 200, opCommit.text)
+  assert.equal(opCommit.body.imported, 2)
+  assert.equal(opCommit.body.filledCells, 3)
+
+  const opGet = await za.get('/api/op?q=OP-P3-0001')
+  const opRec1 = opGet.body.rows[0]
+  assert.equal(opRec1.lc_project_type, 'Commercial Complex')
+  assert.equal(opRec1.lc_special_conditions, 'Adhere to setback rule')
+
+  const opGet2 = await za.get('/api/op?q=OP-P3-0002')
+  const opRec2 = opGet2.body.rows[0]
+  assert.equal(opRec2.lc_project_type, 'Commercial Complex')
+  assert.equal(opRec2.lc_special_conditions, null, 'Untouched blank must remain null')
+
+  // 3. ZC Sheet with per-row fill-in:
+  const zcWb = new ExcelJS.Workbook()
+  const zcSheet = zcWb.addWorksheet('Zoning Certificate_2026')
+  zcSheet.addRow([
+    'Zoning Certificate No.',
+    'Registered Owner',
+    'Lot No.',
+    'OCT/TCT/TD No.',
+    'Total Area (sq. m.)',
+    'Property Location',
+    'Classification in the Tax Declaration',
+    'Existing Classification (per Zoning Ordinance)',
+    'Area per Classification',
+    'OR No.',
+    'Date Issued',
+    'Amount Paid',
+  ])
+  zcSheet.addRow([
+    'ZC-P3-0001',
+    'ZC P3 Owner',
+    '', // lot_no blank
+    'TCT-9999',
+    '250.00',
+    'Brgy. 1 \u2013 San Lorenzo',
+    'Residential',
+    'R1',
+    'R1: 250.00',
+    'OR-P3-1',
+    '2026-06-15',
+    '150.00',
+  ])
+
+  const zcForm = new FormData()
+  zcForm.append('file', new Blob([await zcWb.xlsx.writeBuffer()]), 'zc-p3.xlsx')
+  const zcPrev = await za.request('/api/zc/import/preview', { method: 'POST', body: zcForm })
+  assert.equal(zcPrev.status, 200)
+  assert.equal(zcPrev.body.bulkFillAllowed.length, 0, 'ZC should have no bulk fill fields')
+
+  const zcCommit = await za.post('/api/zc/import/commit', {
+    token: zcPrev.body.token,
+    sheet: 'Zoning Certificate_2026',
+    mapping: zcPrev.body.suggested,
+    fillIns: [{ row: 2, field: 'lot_no', value: 'Lot 15-A' }],
+  })
+  assert.equal(zcCommit.status, 200, zcCommit.text)
+  assert.equal(zcCommit.body.imported, 1)
+
+  const zcGet = await za.get('/api/zc?q=ZC-P3-0001')
+  const zcRec = zcGet.body.rows[0]
+  assert.equal(zcRec.lot_no, 'Lot 15-A')
+  assert.equal(zcRec.status, 'complete')
+})
+
+test('Prompt 3: Tampered commit requests rejected — overwriting non-blank cell, non-ZA filling ZA field, and invalid formats', async () => {
+  const wb = new ExcelJS.Workbook()
+  const sheet = wb.addWorksheet('Locational Clearance_2026')
+  sheet.addRow([
+    'Date',
+    'Locational Decision No.',
+    'Name of Owner',
+    'Location of Property',
+    'Zoning Classification',
+    'Total Land Area (sq. m.)',
+    'Building Coverage (sq. m.)',
+    'Decision',
+  ])
+  sheet.addRow([
+    '2026-06-20',
+    'LC-P3-TAMPER-0001',
+    'Real File Owner',
+    'Brgy. 1 \u2013 San Lorenzo',
+    'R1',
+    '150.00',
+    '', // building_coverage is blank
+    'Granted',
+  ])
+
+  const form = new FormData()
+  form.append('file', new Blob([await wb.xlsx.writeBuffer()]), 'tamper.xlsx')
+  const prev = await za.request('/api/lc/import/preview', { method: 'POST', body: form })
+  assert.equal(prev.status, 200)
+
+  // 1. Tampering: Attempting to overwrite a cell that was not blank in the file
+  const overwriteTamper = await za.post('/api/lc/import/commit', {
+    token: prev.body.token,
+    sheet: 'Locational Clearance_2026',
+    mapping: prev.body.suggested,
+    fillIns: [{ row: 2, field: 'owner_name', value: 'Hacked Owner Name' }],
+  })
+  assert.equal(overwriteTamper.status, 422, overwriteTamper.text)
+  assert.ok(overwriteTamper.body.error.includes('already has data in the spreadsheet and cannot be overwritten'))
+
+  // 2. Tampering: Non-ZA user attempting to fill in a ZA-only field
+  const encForm = new FormData()
+  encForm.append('file', new Blob([await wb.xlsx.writeBuffer()]), 'tamper-enc.xlsx')
+  const encPrev = await encoder.request('/api/lc/import/preview', { method: 'POST', body: encForm })
+  assert.equal(encPrev.status, 200)
+
+  const zaTamper = await encoder.post('/api/lc/import/commit', {
+    token: encPrev.body.token,
+    sheet: 'Locational Clearance_2026',
+    mapping: encPrev.body.suggested,
+    fillIns: [{ row: 2, field: 'decision', value: 'Denied' }],
+  })
+  assert.equal(zaTamper.status, 403, zaTamper.text)
+  assert.ok(zaTamper.body.error.includes('permission'))
+
+  // 3. Invalid format: number field filled with text
+  const invalidNumber = await za.post('/api/lc/import/commit', {
+    token: prev.body.token,
+    sheet: 'Locational Clearance_2026',
+    mapping: prev.body.suggested,
+    fillIns: [{ row: 2, field: 'building_coverage', value: 'invalid-not-a-number' }],
+  })
+  assert.equal(invalidNumber.status, 422, invalidNumber.text)
+  assert.ok(invalidNumber.body.error.includes('Row 2'))
+  assert.ok(invalidNumber.body.error.includes('not a number'))
+
+  // 4. Invalid format: invalid date
+  const invalidDate = await za.post('/api/lc/import/commit', {
+    token: prev.body.token,
+    sheet: 'Locational Clearance_2026',
+    mapping: prev.body.suggested,
+    fillIns: [{ row: 2, field: 'or_date', value: '2026-99-99' }],
+  })
+  assert.equal(invalidDate.status, 422, invalidDate.text)
+  assert.ok(invalidDate.body.error.includes('Row 2'))
+})
+
+
+

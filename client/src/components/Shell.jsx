@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react'
-import { NavLink, Outlet, useLocation } from 'react-router-dom'
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
+  BarChart3,
   Building2,
   ChevronLeft,
   ChevronRight,
+  ClipboardCheck,
   Contrast,
   FileText,
   HelpCircle,
@@ -12,7 +14,9 @@ import {
   LogOut,
   Menu,
   Moon,
+  Printer,
   ScrollText,
+  Search,
   Settings as SettingsIcon,
   ShieldCheck,
   Sun,
@@ -65,12 +69,16 @@ const recordWorkspace = [
   { to: '/lc', label: 'Locational Clearance', icon: FileText },
   { to: '/op', label: 'Occupancy Permit', icon: Building2 },
   { to: '/zc', label: 'Zoning Certificate', icon: ScrollText },
+  { to: '/reports', label: 'Reports', icon: BarChart3 },
+  { to: '/printing', label: 'Printing', icon: Printer },
 ]
 
 const adminWorkspace = [{ to: '/admin', label: 'Admin home', icon: LayoutDashboard, end: true }]
 
 function SidebarContent({ onNavigate, onChangePassword, collapsed = false, onToggleCollapse }) {
   const { user, logout } = useAuth()
+  const navigate = useNavigate()
+  const [query, setQuery] = useState('')
   const { dark, toggle } = useTheme()
   const { textSize, setTextSize, contrast, toggleContrast } = useDisplay()
   const textSizeIndex = Math.max(
@@ -78,11 +86,14 @@ function SidebarContent({ onNavigate, onChangePassword, collapsed = false, onTog
     TEXT_SIZES.findIndex((item) => item.value === textSize),
   )
   const nextTextSize = TEXT_SIZES[(textSizeIndex + 1) % TEXT_SIZES.length]
-  const workspace = user?.permissions?.canViewRecords ? recordWorkspace : adminWorkspace
+  const workspace = user?.permissions?.canViewRecords
+    ? recordWorkspace.filter((item) => item.to !== '/printing' || user?.permissions?.canTunePrintLayout)
+    : adminWorkspace
   const itemProps = (label) => (collapsed ? { title: label, 'aria-label': label } : {})
   const hasAdminLinks = Boolean(
     user?.permissions?.canManageUsers || user?.permissions?.canViewAdminAudit || user?.permissions?.canAccessSettings,
   )
+  const canReview = user?.permissions?.canReviewIssues
 
   return (
     <>
@@ -120,6 +131,26 @@ function SidebarContent({ onNavigate, onChangePassword, collapsed = false, onTog
 
       <nav className={cx('flex-1 overflow-y-auto px-2', collapsed && 'pt-1')} aria-label="Main">
         {collapsed ? null : (
+          <form
+            className="relative mb-3 px-1"
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (!query.trim()) return
+              navigate(`/search?q=${encodeURIComponent(query.trim())}`)
+              onNavigate?.()
+            }}
+          >
+            <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ink-3)]" />
+            <input
+              className="input h-9 pl-8 text-[13px]"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search records…"
+              aria-label="Search records"
+            />
+          </form>
+        )}
+        {collapsed ? null : (
           <p className="px-2 pb-1.5 pt-2 text-[11.5px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-3)]">
             Workspace
           </p>
@@ -141,6 +172,17 @@ function SidebarContent({ onNavigate, onChangePassword, collapsed = false, onTog
         </div>
 
         <div className="mt-3 border-t border-[var(--border)] pt-3">
+          {canReview ? (
+            <NavLink
+              to="/review"
+              onClick={onNavigate}
+              className={({ isActive }) => cx('nav-item', collapsed && 'justify-center', isActive && 'active')}
+              {...itemProps('Review queue')}
+            >
+              <ClipboardCheck size={17} strokeWidth={1.8} />
+              {collapsed ? null : <span>Review queue</span>}
+            </NavLink>
+          ) : null}
           <NavLink
             to="/help"
             onClick={onNavigate}

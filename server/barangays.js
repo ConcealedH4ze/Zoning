@@ -155,19 +155,136 @@ export function resolveImportedBarangay(value, userId) {
   return createBarangay({ number: parsed.number, name: parsed.name, userId }).barangay.id
 }
 
+function levenshteinDistance(s1, s2) {
+  const a = String(s1 ?? '').toLowerCase()
+  const b = String(s2 ?? '').toLowerCase()
+  const matrix = []
+  for (let i = 0; i <= b.length; i += 1) matrix[i] = [i]
+  for (let j = 0; j <= a.length; j += 1) matrix[0][j] = j
+  for (let i = 1; i <= b.length; i += 1) {
+    for (let j = 1; j <= a.length; j += 1) {
+      if (b.charAt(i - 1) === a.charAt(j - 1)) {
+        matrix[i][j] = matrix[i - 1][j - 1]
+      } else {
+        matrix[i][j] = Math.min(
+          matrix[i - 1][j - 1] + 1,
+          Math.min(matrix[i][j - 1] + 1, matrix[i - 1][j] + 1),
+        )
+      }
+    }
+  }
+  return matrix[b.length][a.length]
+}
+
+export function suggestNearMatchBarangay({ number, name }) {
+  const all = listBarangays()
+  if (!all.length) return null
+  const cleanNumber = normalizeBarangayNumber(number)
+  const cleanName = normalizeBarangayName(name).toLowerCase()
+
+  if (cleanNumber) {
+    const byNumber = all.find((b) => b.number === cleanNumber)
+    if (byNumber) {
+      return {
+        id: byNumber.id,
+        number: byNumber.number,
+        name: byNumber.name,
+        reason: 'same_number',
+        suggestion: `Did you mean Brgy. ${byNumber.number} \u2013 ${byNumber.name}?`,
+      }
+    }
+  }
+
+  let best = null
+  let bestDist = 4
+  for (const b of all) {
+    const bName = b.name.toLowerCase()
+    if (bName === cleanName) {
+      return {
+        id: b.id,
+        number: b.number,
+        name: b.name,
+        reason: 'exact_name',
+        suggestion: `Did you mean Brgy. ${b.number} \u2013 ${b.name}?`,
+      }
+    }
+    const dist = levenshteinDistance(cleanName, bName)
+    if (dist < bestDist) {
+      bestDist = dist
+      best = b
+    }
+  }
+  if (best) {
+    return {
+      id: best.id,
+      number: best.number,
+      name: best.name,
+      reason: 'similar_name',
+      suggestion: `Did you mean Brgy. ${best.number} \u2013 ${best.name}?`,
+    }
+  }
+  return null
+}
+
+export function createApprovedBarangay({ number, name, userId, batchId = null }) {
+  const clean = validateBarangayInput({ number, name })
+  const byNumber = findBarangayByNumber(clean.number)
+  if (byNumber) {
+    if (sameName(byNumber.name, clean.name)) return { barangay: byNumber, created: false }
+    throw conflictError(byNumber, 'number')
+  }
+  const byName = findBarangayByName(clean.name)
+  if (byName) throw conflictError(byName, 'name')
+
+  const now = nowIso()
+  const info = db
+    .prepare('INSERT INTO barangays (number, name, created_at, updated_at) VALUES (?, ?, ?, ?)')
+    .run(clean.number, clean.name, now, now)
+  const barangay = { id: Number(info.lastInsertRowid), number: clean.number, name: clean.name }
+  recordAudit({
+    entityType: 'barangay',
+    entityId: barangay.id,
+    action: 'create',
+    field: batchId ? 'import_batch' : 'barangay',
+    newValue: batchId ? { number: barangay.number, name: barangay.name, batchId } : { number: barangay.number, name: barangay.name },
+    userId,
+  })
+  return { barangay, created: true }
+}
+
 /** Count unique, valid new barangay pairs in import rows for the preview. */
 export function previewNewBarangays(rows, mapping) {
   if (!Array.isArray(rows) || mapping?.location === undefined || mapping?.location === null || mapping?.location === '') {
-    return { count: 0, examples: [] }
+    return { count: 0, examples: [], items: [] }
   }
   const found = new Map()
-  for (const row of rows) {
-    const parsed = parseBarangayText(row[Number(mapping.location)])
-    if (!parsed?.number || !parsed?.name) continue
-    if (!isValidBarangayNumber(parsed.number) || parsed.name.length < 2 || parsed.name.length > 80) continue
-    if (findBarangayByNumber(parsed.number) || findBarangayByName(parsed.name)) continue
+  rows.forEach((row, rowIndex) => {
+    const rawVal = row[Number(mapping.location)]
+    const parsed = parseBarangayText(rawVal)
+    if (!parsed?.number || !parsed?.name) return
+    if (!isValidBarangayNumber(parsed.number) || parsed.name.length < 2 || parsed.name.length > 80) return
+    if (findBarangayByNumber(parsed.number) || findBarangayByName(parsed.name)) return
     const key = `${parsed.number}|${parsed.name.toLowerCase()}`
-    if (!found.has(key)) found.set(key, `Brgy. ${parsed.number} \u2013 ${parsed.name}`)
+    const existing = found.get(key)
+    if (existing) {
+      existing.count += 1
+      if (existing.sampleRows.length < 5) existing.sampleRows.push(rowIndex + 1)
+    } else {
+      const nearMatch = suggestNearMatchBarangay(parsed)
+      found.set(key, {
+        number: parsed.number,
+        name: parsed.name,
+        label: `Brgy. ${parsed.number} \u2013 ${parsed.name}`,
+        count: 1,
+        sampleRows: [rowIndex + 1],
+        suggestedMatch: nearMatch,
+      })
+    }
+  })
+  const items = [...found.values()]
+  return {
+    count: items.length,
+    examples: items.slice(0, 8).map((item) => item.label),
+    items,
   }
-  return { count: found.size, examples: [...found.values()].slice(0, 8) }
 }

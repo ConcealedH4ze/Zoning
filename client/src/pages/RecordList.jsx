@@ -22,7 +22,7 @@ import { Alert, Badge, Button, CardSkeleton, PageHeader, StatusBadge, Pagination
 import ExportMenu from '../components/ExportMenu.jsx'
 import ImportDialog from '../components/ImportDialog.jsx'
 
-const emptyFilters = { q: '', from: '', to: '', classification_id: '', decision: '', barangay_id: '' }
+const emptyFilters = { q: '', from: '', to: '', classification_id: '', decision: '', barangay_id: '', imported: '' }
 
 function DraftMeta({ row }) {
   if (row.status !== 'draft') return null
@@ -79,7 +79,7 @@ export default function RecordList({ moduleKey }) {
   // A role without the Complete tab is shown Submitted instead of a blank tab.
   const initialView = requestedView === 'complete' && !canViewZa ? 'submitted' : requestedView
   const [view, setView] = useState(
-    ['drafts', 'complete', 'submitted', 'awaiting', 'mine'].includes(initialView) ? initialView : 'all',
+    ['drafts', 'complete', 'submitted', 'awaiting', 'mine', 'imported'].includes(initialView) ? initialView : 'all',
   )
   const [debouncedQ, setDebouncedQ] = useState('')
   const [sort, setSort] = useState('date')
@@ -138,6 +138,9 @@ export default function RecordList({ moduleKey }) {
     if (view === 'mine') {
       params.set('mine', '1')
       params.set('status', 'draft')
+    }
+    if (view === 'imported' || filters.imported) {
+      params.set('imported', '1')
     }
     params.set('sort', sort)
     params.set('dir', dir)
@@ -389,6 +392,7 @@ export default function RecordList({ moduleKey }) {
       ? [['awaiting', 'Awaiting decision', summary.awaitingDecision ?? 0]]
       : []),
     ['mine', 'My drafts', null],
+    ['imported', 'Imported', null],
   ]
 
   return (
@@ -568,6 +572,21 @@ export default function RecordList({ moduleKey }) {
               </select>
             </div>
           ) : null}
+
+          <div>
+            <label className="mb-1 block text-[11.5px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="imported">
+              Imported
+            </label>
+            <label className="flex h-8 items-center gap-1.5 cursor-pointer text-[12.5px] text-[var(--ink-2)]">
+              <input
+                id="imported"
+                type="checkbox"
+                checked={filters.imported === '1'}
+                onChange={(event) => updateFilter('imported', event.target.checked ? '1' : '')}
+              />
+              Imported only
+            </label>
+          </div>
 
           {activeFilters ? (
             <Button variant="ghost" size="sm" onClick={resetFilters} className="text-[var(--ink-3)]">

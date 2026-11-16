@@ -8,6 +8,7 @@ import {
 } from '../shared/schemas.js'
 import { db, tx, barangayLabel } from './db.js'
 import { recordAudit } from './audit.js'
+import { duplicateOrWarnings, paymentsFor, reconcilePayments } from './payments.js'
 import { HttpError, likeTerm, normalizeDocNo, nowIso } from './util.js'
 
 /* Validation schemas are shared with the browser (shared/schemas.js). */
@@ -40,9 +41,9 @@ const auditExportColumns = [
  * values stay in the database so nothing is lost when ZA edits the record.
  */
 export const ZA_ONLY_FIELDS = {
-  lc: ['decision', 'remarks'],
-  op: ['za_comment'],
-  zc: ['remarks'],
+  lc: ['decision', 'remarks', 'legacy_issued', 'legacy_issued_by', 'legacy_issued_at'],
+  op: ['za_comment', 'legacy_issued', 'legacy_issued_by', 'legacy_issued_at'],
+  zc: ['remarks', 'legacy_issued', 'legacy_issued_by', 'legacy_issued_at'],
 }
 
 const ZA_FIELD_LABELS = {
@@ -118,6 +119,7 @@ export const MODULES = {
       classification_id: 'r.classification_id',
       decision: 'r.decision',
       barangay_id: 'r.barangay_id',
+      import_batch_id: 'r.import_batch_id',
     },
     sortColumns: {
       date: 'r.doc_date',
@@ -223,7 +225,9 @@ export const MODULES = {
       ${auditJoins}`,
     selectSql: `SELECT r.*, lc.doc_no AS linked_lc_doc_no, ${auditSelect}`,
     searchColumns: ['r.doc_no', 'r.owner_name', 'r.lc_no', 'r.or_no'],
-    filterColumns: {},
+    filterColumns: {
+      import_batch_id: 'r.import_batch_id',
+    },
     sortColumns: {
       date: 'r.date_issued',
       doc_no: 'r.doc_no',
@@ -289,13 +293,37 @@ export const MODULES = {
       ...auditExportColumns,
     ],
     importFields: [
-      { key: 'doc_no', label: 'Occupancy Permit Cert No.', type: 'text', required: true },
+      {
+        key: 'doc_no',
+        label: 'Occupancy Permit Cert No.',
+        type: 'text',
+        required: true,
+        aliases: [
+          'occupancy permit certificate no',
+          'occupancy permit no',
+          'certificate no',
+          'op no',
+          'occupancy permit cert no',
+        ],
+      },
       { key: 'date_issued', label: 'Date Issued', type: 'date', required: true },
       { key: 'owner_name', label: 'Name of Owner', type: 'text', required: true, aliases: ['owner'] },
       { key: 'lc_no', label: 'Locational Clearance No.', type: 'lc', aliases: ['lc no', 'locational clearance'] },
       { key: 'lc_approval_date', label: 'Date of Approval of LC', type: 'date' },
       { key: 'lc_project_type', label: 'Type of Project (in the LC)', type: 'text' },
-      { key: 'lc_special_conditions', label: 'Special Condition (in the LC)', type: 'text' },
+      {
+        key: 'lc_special_conditions',
+        label: 'Special Condition (in the LC)',
+        type: 'text',
+        aliases: [
+          'special condition stated in the lc if any',
+          'special condition stated in the lc',
+          'special conditions stated in the lc',
+          'special condition in the lc',
+          'special condition',
+          'special conditions',
+        ],
+      },
       { key: 'or_no', label: 'OR No.', type: 'text' },
       { key: 'or_date', label: 'Date', type: 'date' },
       { key: 'amount_paid', label: 'Amount Paid', type: 'number' },
@@ -337,6 +365,7 @@ export const MODULES = {
     filterColumns: {
       classification_id: 'r.existing_classification_id',
       barangay_id: 'r.barangay_id',
+      import_batch_id: 'r.import_batch_id',
     },
     sortColumns: {
       date: 'r.date_issued',
@@ -390,11 +419,27 @@ export const MODULES = {
       { key: 'registered_owner', label: 'Registered Owner', type: 'text', required: true, aliases: ['owner'] },
       { key: 'lot_no', label: 'Lot No.', type: 'text' },
       { key: 'oct_tct_td_no', label: 'OCT/TCT/TD No.', type: 'text' },
-      { key: 'total_area', label: 'Total Area (sq. m.)', type: 'number', required: true },
+      {
+        key: 'total_area',
+        label: 'Total Area (sq. m.)',
+        type: 'number',
+        required: true,
+        aliases: ['total area per sq m', 'total area per sq. m.', 'total area sq m', 'total area'],
+      },
       { key: 'location', label: 'Property Location', type: 'barangay', required: true, aliases: ['barangay', 'brgy'] },
       { key: 'tax_declaration_classification', label: 'Classification in the Tax Declaration', type: 'text' },
-      { key: 'classification_name', label: 'Existing Classification (per Zoning Ordinance)', type: 'classification', aliases: ['classification'] },
-      { key: 'area_breakdown', label: 'Area per Classification', type: 'area_breakdown', aliases: ['areas'] },
+      {
+        key: 'classification_name',
+        label: 'Existing Classification (per Zoning Ordinance)',
+        type: 'classification',
+        aliases: ['existing classification as per zoning ordinance', 'existing classification', 'classification'],
+      },
+      {
+        key: 'area_breakdown',
+        label: 'Area per Classification',
+        type: 'area_breakdown',
+        aliases: ['area per classification per sq m', 'area per classification', 'areas'],
+      },
       { key: 'or_no', label: 'OR No.', type: 'text' },
       { key: 'date_issued', label: 'Date Issued', type: 'date' },
       { key: 'amount_paid', label: 'Amount Paid', type: 'number' },
@@ -429,6 +474,18 @@ const sameValue = (a, b) =>
   Array.isArray(a) || Array.isArray(b)
     ? JSON.stringify(comparableAreas(a)) === JSON.stringify(comparableAreas(b))
     : String(a ?? '') === String(b ?? '')
+
+const comparablePayments = (rows) =>
+  (Array.isArray(rows) ? rows : [])
+    .map((row) => ({
+      or_no: String(row?.or_no ?? '').trim(),
+      or_date: String(row?.or_date ?? '').trim(),
+      amount:
+        row?.amount === null || row?.amount === undefined || row?.amount === '' ? null : Number(row.amount),
+    }))
+    .filter((row) => row.or_no || row.or_date || row.amount !== null)
+
+const samePayments = (a, b) => JSON.stringify(comparablePayments(a)) === JSON.stringify(comparablePayments(b))
 
 function missingFieldsFor(key, record) {
   const mod = MODULES[key]
@@ -546,6 +603,8 @@ export function getRecord(key, id) {
       .map((area) => ({ ...area, area: Number(area.area || 0) }))
     if (record.status === 'draft') record.missing_fields = missingFieldsFor(key, record)
   }
+  record.payments = paymentsFor(key, id)
+  record.payment_warnings = duplicateOrWarnings(key, id, record.payments)
   return record
 }
 
@@ -573,6 +632,13 @@ function buildWhere(mod, params, user) {
       throw new HttpError(403, 'Only the Zoning Administrator can use this filter.', { code: 'forbidden' })
     }
     clauses.push(`r.status = 'complete' AND (r.decision IS NULL OR TRIM(r.decision) = '')`)
+  }
+  if (params.imported === '1' || params.imported === 1 || params.imported === true) {
+    clauses.push('r.import_batch_id IS NOT NULL')
+  }
+  if (params.import_batch_id) {
+    clauses.push('r.import_batch_id = ?')
+    args.push(Number(params.import_batch_id))
   }
   if (params.status === 'draft' || params.status === 'complete') {
     clauses.push('r.status = ?')
@@ -801,7 +867,7 @@ function writeRecord(mod, id, data, { user, version, status, completedAt, comple
   if (mod.areas) saveAreas(id, data.areas)
 }
 
-export function createRecord(key, input, user) {
+export function createRecord(key, input, user, options = {}) {
   const mod = MODULES[key]
   assertZaFields(mod, user, input, null)
   const prepared = mod.prepare ? mod.prepare(input, { user }) : input
@@ -841,17 +907,56 @@ export function createRecord(key, input, user) {
       now,
       now,
     ]
+    if (options.importBatchId || input.import_batch_id) {
+      columns.push('import_batch_id')
+      values.push(Number(options.importBatchId || input.import_batch_id))
+    }
     const info = db
       .prepare(`INSERT INTO ${mod.table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`)
       .run(...values)
     const recordId = Number(info.lastInsertRowid)
     if (mod.areas) saveAreas(recordId, data.areas)
-    recordAudit({ entityType: key, entityId: recordId, action: 'create', userId: user.id })
+    const action = options.action || 'create'
+    recordAudit({
+      entityType: key,
+      entityId: recordId,
+      action,
+      field: options.filledCount ? 'details_added' : (options.importBatchId ? 'import_batch' : undefined),
+      oldValue: options.filledCount ? String(options.filledCount) : undefined,
+      newValue: options.importBatchId ? String(options.importBatchId) : undefined,
+      userId: user.id,
+    })
+    if (data.decision && (options.importBatchId || options.action === 'import')) {
+      recordAudit({
+        entityType: key,
+        entityId: recordId,
+        action: 'import',
+        field: 'decision',
+        newValue: data.decision,
+        userId: user.id,
+      })
+    }
     return recordId
   })
 
+  const payments = reconcilePayments(key, id, input)
+  if (Array.isArray(input.payments)) {
+    recordAudit({
+      entityType: key,
+      entityId: id,
+      action: 'update',
+      field: 'payments',
+      newValue: String(payments.length),
+      userId: user.id,
+    })
+  }
+
   const record = getRecord(key, id)
-  return redactResult(key, { record, warnings: mod.warn(record), missing_fields: record.missing_fields || [] }, user)
+  return redactResult(
+    key,
+    { record, warnings: [...mod.warn(record), ...(record.payment_warnings || [])], missing_fields: record.missing_fields || [] },
+    user,
+  )
 }
 
 export function updateRecord(key, id, input, user) {
@@ -904,8 +1009,24 @@ export function updateRecord(key, id, input, user) {
     }
   })
 
+  const payments = reconcilePayments(key, id, input)
+  if (Array.isArray(input.payments)) {
+    recordAudit({
+      entityType: key,
+      entityId: id,
+      action: 'update',
+      field: 'payments',
+      newValue: String(payments.length),
+      userId: user.id,
+    })
+  }
+
   const record = getRecord(key, id)
-  return redactResult(key, { record, warnings: mod.warn(record), missing_fields: record.missing_fields || [] }, user)
+  return redactResult(
+    key,
+    { record, warnings: [...mod.warn(record), ...(record.payment_warnings || [])], missing_fields: record.missing_fields || [] },
+    user,
+  )
 }
 
 export function mergeRecord(key, id, input, user) {
@@ -925,7 +1046,23 @@ export function mergeRecord(key, id, input, user) {
   const applied = {}
   const conflicts = []
 
+  // Receipt rows are a list, not a column; compare them as one unit.
+  if (changes.payments && typeof changes.payments === 'object') {
+    const current = paymentsFor(key, id)
+    const from = Array.isArray(changes.payments.from) ? changes.payments.from : current
+    const to = Array.isArray(changes.payments.to) ? changes.payments.to : []
+    if (!samePayments(current, to)) {
+      if (!samePayments(current, from)) {
+        conflicts.push({ field: 'payments', current, attempted: to })
+      } else {
+        candidate.payments = to
+        applied.payments = { from: current, to }
+      }
+    }
+  }
+
   for (const [field, change] of Object.entries(changes)) {
+    if (field === 'payments') continue
     if (!allowed.has(field) || !change || typeof change !== 'object') continue
     const current = field === 'areas' ? comparableAreas(existing.areas) : existing[field]
     const from = field === 'areas' ? comparableAreas(change.from) : change.from
@@ -1000,12 +1137,16 @@ export function mergeRecord(key, id, input, user) {
     }
   })
 
+  if (applied.payments) {
+    reconcilePayments(key, id, { payments: applied.payments.to })
+  }
+
   const record = getRecord(key, id)
   return redactResult(
     key,
     {
       record,
-      warnings: mod.warn(record),
+      warnings: [...mod.warn(record), ...(record.payment_warnings || [])],
       missing_fields: record.missing_fields || [],
       merged_fields: Object.keys(applied),
     },

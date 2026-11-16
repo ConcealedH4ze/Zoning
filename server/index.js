@@ -3,12 +3,12 @@ import os from 'node:os'
 import path from 'node:path'
 import express from 'express'
 import cookieParser from 'cookie-parser'
-import { config } from './config.js'
-import './db.js'
+import { config, isPrivateAddress } from './config.js'
+import { db } from './db.js'
 import { cleanupSessions } from './auth.js'
 import { cleanupImports } from './excel.js'
 import { startBackupScheduler } from './backup.js'
-import { HttpError } from './util.js'
+import { HttpError, wrap } from './util.js'
 import accounts from './routes/accounts.js'
 import users from './routes/users.js'
 import settings from './routes/settings.js'
@@ -17,6 +17,12 @@ import admin from './routes/admin.js'
 import audit from './routes/audit.js'
 import verify from './routes/verify.js'
 import backups from './routes/backups.js'
+import printing from './routes/printing.js'
+import reports from './routes/reports.js'
+import review from './routes/review.js'
+import qr from './routes/qr.js'
+import find from './routes/find.js'
+import assets from './routes/assets.js'
 import { recordRoutes } from './routes/records.js'
 
 const app = express()
@@ -49,9 +55,35 @@ app.use('/api/admin', admin)
 app.use('/api/admin/backups', backups)
 app.use('/api/audit', audit)
 app.use('/api/verify', verify)
+app.use('/api/printing', printing)
+app.use('/api/reports', reports)
+app.use('/api/review', review)
+app.use('/api/qr', qr)
+app.use('/api/assets', assets)
+app.use('/api', find)
 app.use('/api/lc', recordRoutes('lc'))
 app.use('/api/op', recordRoutes('op'))
 app.use('/api/zc', recordRoutes('zc'))
+
+app.get(
+  '/q/:code',
+  wrap(async (req, res) => {
+    const address = req.ip || req.socket?.remoteAddress || ''
+    if (!isPrivateAddress(address)) {
+      throw new HttpError(403, 'Verification is available only inside the LGU Laoag network.', { code: 'lan_only' })
+    }
+    const code = String(req.params.code || '').trim()
+    const legacy = db.prepare('SELECT module, record_id FROM legacy_qr WHERE legacy_value = ? LIMIT 1').get(code)
+    if (legacy) {
+      return res.redirect(302, `/verify/${legacy.module}/${legacy.record_id}`)
+    }
+    const match = code.match(/^(lc|op|zc)-(\d+)$/i)
+    if (match) {
+      return res.redirect(302, `/verify/${match[1].toLowerCase()}/${match[2]}`)
+    }
+    return res.redirect(302, `/verify?code=${encodeURIComponent(code)}`)
+  }),
+)
 
 app.use('/api', (req, res) => {
   res.status(404).json({ error: 'Endpoint not found.' })
@@ -62,6 +94,15 @@ if (fs.existsSync(config.distDir)) {
   app.use('/assets', express.static(path.join(config.distDir, 'assets'), { maxAge: '30d', immutable: true }))
   app.use(express.static(config.distDir, { index: false, maxAge: 0 }))
 }
+
+app.get('/v/:token', (req, res, next) => {
+  // The public verification page is part of the SPA; keep it out of search.
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow')
+  const index = path.join(config.distDir, 'index.html')
+  if (!fs.existsSync(index)) return next()
+  res.setHeader('Cache-Control', 'no-store, must-revalidate')
+  res.sendFile(index)
+})
 
 app.get('*', (req, res, next) => {
   if (req.path.startsWith('/api/')) return next()

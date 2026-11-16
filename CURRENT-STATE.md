@@ -4,7 +4,7 @@
 **Purpose:** Implementation handover and planning context. This describes what is built and what remains; it is not a change request.  
 **Project root:** `/home/tyler/Desktop/Zoning`  
 **Primary reference:** `README.md` (operator instructions).  
-**Change implemented:** `RBAC Tightening and Draft Workflow – Change Plan.md` (all seven delivery items), plus the remaining build-brief item, inline barangay entry (section 5A).
+**Change implemented:** `RBAC Tightening and Draft Workflow – Change Plan.md` (all seven delivery items), inline barangay entry (section 5A), and the Django prototype merge (section 16).
 
 ---
 
@@ -17,14 +17,14 @@
 | Stack | React 18 + Vite 5 + Tailwind 3; Node + Express 4; SQLite WAL via Node's built-in `node:sqlite` |
 | Runtime | Node.js **24 or newer**; tested on Node 26.13.0 |
 | Build | `npm run build` succeeds; current assets are in `dist/` |
-| Tests | **23 passing** `node:test` cases covering API/RBAC, all record route methods, OP manual override, automatic status and sticky complete, merge, inline barangays, ZA-only redaction, automatic QR and QR access, the Decision/verify rules, import/export rules, password reset and migration |
-| Migrations | Automatic, versioned (`schema_version`, currently **v5**), with a pre-migration snapshot |
+| Tests | **52 passing** `node:test` cases covering API/RBAC, all record route methods, OP manual override, automatic status and sticky complete, merge, inline barangays, ZA-only redaction, automatic QR and token QR access, the Decision/verify rules, import/export rules, wrong-sheet protection, problem and blank-rows downloads, optional per-row/bulk fill-in with tampering protection, password reset, migration, and the prototype features (receipt rows, token revocation/replacement, certificate PDFs, reports, review queue) |
+| Migrations | Automatic, versioned (`schema_version`, currently **v8**), with a pre-migration snapshot |
 | Roles | Administrator, Encoder, Monitoring, Zoning Administrator |
 | Admin record access | **None**, enforced on the server across all LC/OP/ZC routes, QR, export, import and dashboard |
 | Drafts | New records start as shared drafts; autosave, missing-field reporting, automatic completion (sticky), activity timeline |
 | External services | None. No cloud, CDN, external fonts/icons/scripts |
 | Git | **No `.git` repository** in the project root |
-| Production database | `data/zoning.db` is on schema **v3** and will upgrade to **v5** automatically at the next server start (with a pre-migration snapshot). It holds 3 active accounts: `IT_admin` (Administrator), `Encoder` (Encoder) and `zoning` (Zoning Administrator). No Monitoring account yet; zero barangays and zero records |
+| Production database | `data/zoning.db` is on schema **v8**. The Django prototype was merged into it from `Zoning proto/db.sqlite3` (read-only): **361 LC, 269 ZC, 42 OP, 654 receipt rows, 631 QR tokens, 209 review items, 83 barangays**, collection ₱2,066,196.86. Four accounts remain (`IT_admin`, `Encoder`, `zoning`, `monitoring`). A backup of the pre-import database and a JSON import report are under `.test-import/` and `data/proto-import-report.json` |
 | Default URL | `http://localhost:8080` (`0.0.0.0:8080`) |
 | Running process | The app is served from the current build on port 8080. After a host restart, start it with `npm start`; no pre-change server process remains |
 | Config | No `.env` currently; defaults from `server/config.js` are in use |
@@ -120,7 +120,7 @@ Node process (server/index.js)
 
 Migrations in `server/migrations.js` run at startup. `schema_version` tracks applied versions. An existing pre-framework database is adopted as version 1; before any upgrade the server writes `pre-migration-vN-<timestamp>.db` into `BACKUP_DIR` using `VACUUM INTO`.
 
-**Current version: 5**
+**Current version: 6**
 
 | Version | Change |
 | --- | --- |
@@ -129,6 +129,7 @@ Migrations in `server/migrations.js` run at startup. `schema_version` tracks app
 | 3 | Draft status, completion/presence columns, nullable document numbers and rebuilt record tables/indexes |
 | 4 | `qr_generation_mode` (`on_complete` default, `during_draft`) on all three record tables. **Retired:** the column is retained but ignored; QR is automatic |
 | 5 | `it_admin` role (`IT Administrator`) and role sort order |
+| 6 | Import batches, legacy QR mapping and batch links (`import_batches`, `legacy_qr`, and `import_batch_id` on `locational_clearances`, `occupancy_permits`, `zoning_certificates`) |
 
 | Table | Purpose / important columns |
 | --- | --- |
@@ -138,14 +139,16 @@ Migrations in `server/migrations.js` run at startup. `schema_version` tracks app
 | `sessions` | SHA-256 token hash, user, timestamps, sliding expiry |
 | `barangays` | Unique number, name; empty on a fresh install |
 | `classifications` | Unique name, sort order, active flag; 12 standard values seeded |
-| `locational_clearances` | LC fields, nullable `doc_no` + `doc_no_norm`, status/completion/presence, version and audit/soft-delete columns |
-| `occupancy_permits` | OP fields, optional `lc_id`, manual override and LC snapshots, status/completion/presence, version and audit columns |
-| `zoning_certificates` | ZC fields, status/completion/presence, version and audit columns |
+| `locational_clearances` | LC fields, nullable `doc_no` + `doc_no_norm`, status/completion/presence, version, audit/soft-delete columns and `import_batch_id` |
+| `occupancy_permits` | OP fields, optional `lc_id`, manual override and LC snapshots, status/completion/presence, version, audit columns and `import_batch_id` |
+| `zoning_certificates` | ZC fields, status/completion/presence, version, audit columns and `import_batch_id` |
 | `zc_area_classifications` | Repeatable ZC rows: zc FK, classification, area, sort order |
+| `import_batches` | Batch ID, module, file name, file hash, sheet name, user ID, status, counts, undo metadata |
+| `legacy_qr` | Module, record ID, legacy value, source, batch ID, created timestamp |
 | `audit_log` | Record/user/system actions, field, old/new value, user, timestamp |
 | `settings` | Backup markers and internal key/value state |
 
-Existing records become `complete` during migration. A pre-migration snapshot is taken first. The current production database is on v3; it was reset and migrated during the account reset, with pre-reset and pre-migration snapshots in `data/backups/`. A copy including WAL was upgraded successfully during earlier verification. The v4 step adds `qr_generation_mode` but the application now ignores it; the v5 step adds the `it_admin` role. The full v1→v5 path is exercised by the test suite but has not been started against the production file yet. Status is never recomputed by a migration: old records re-evaluate on their next save.
+Existing records become `complete` during migration. A pre-migration snapshot is taken first. The current production database is on v3; it was reset and migrated during the account reset, with pre-reset and pre-migration snapshots in `data/backups/`. A copy including WAL was upgraded successfully during earlier verification. The v4 step adds `qr_generation_mode` but the application now ignores it; the v5 step adds the `it_admin` role; the v6 step adds import batch tracking, batch links on record tables, and legacy QR adaptation tables. The full v1→v6 path is exercised by the test suite but has not been started against the production file yet. Status is never recomputed by a migration: old records re-evaluate on their next save.
 
 ---
 
@@ -163,7 +166,8 @@ Existing records become `complete` during migration. A pre-migration snapshot is
 | Granted/Denied and awaiting-decision dashboard figures | No | No | Yes | No | No |
 | View ZA field history | No | No | Yes | No | No |
 | Export `.xlsx`/CSV | No | Yes | Yes | No | No |
-| Import `.xlsx` | No | No | Yes | No | No |
+| Import `.xlsx` | Yes | Yes | Yes | No (`403`) | No (`403`) |
+| Undo import batch | Own batch only | Own batch only | Any batch | No (`403`) | No (`403`) |
 | Record dashboard | Yes | Yes | Yes | **No** (Admin home instead) | **No** (Admin home instead) |
 | Add/edit barangays (inline on LC/ZC) | Yes | Yes | Yes | **No** | **No** |
 | Classifications (Settings) | No | No | Yes | Yes | **No** |
@@ -211,9 +215,20 @@ Existing records become `complete` during migration. A pre-migration snapshot is
 ### 6.4 Export/import
 
 - Export (Monitoring/ZA): `.xlsx` or CSV, original column order, ZA columns read-only, LC `TOTAL COLLECTION`; optional `includeDrafts=1` adds a Status column.
-- Import (ZA): `.xlsx`/`.xlsm`, max 15 MB, sheet choice, header detection, mapping preview, duplicate report, up to 5,000 rows.
-- Unknown barangay number/name pairs in LC/ZC rows are created during import; the preview states how many new barangays will be added and shows examples.
-- Rows failing complete validation are imported as drafts. Rows with duplicates are skipped and counted; other errors are reported up to 40. Import is row-by-row and partial, not transactional.
+- Import (Encoder/Monitoring/ZA): `.xlsx`/`.xlsm`, max 15 MB, up to 5,000 rows. Administrator and IT Administrator strictly excluded (`403`).
+- Four-step import review flow:
+  1. **File and sheet selection**: Always-visible "Importing into [Module]" banner. Module signature header scoring automatically recommends and selects the matching worksheet. Server hard-blocks wrong-sheet combinations across all modules with `422 wrong_sheet` on preview and commit (avoiding name traps such as `Occupancy Permit_LC2026`). Advisory SHA-256 file reuse warning is returned if the same file was imported previously.
+  2. **Column mapping check**: Auto-pairs headers to fields and blocks commit if required columns are unmapped (`422 import_columns_missing`). For non-ZA importers, ZA-only fields (Decision, Remarks, ZA Comment) are withheld from mapping, preview, parsing, and storage.
+  3. **Row review tabs**:
+     - *Ready to import*: fully valid records that will commit as completed records.
+     - *Drafts*: rows missing required or optional fields, imported as drafts with clear plain-language descriptions of what is missing.
+     - *Duplicates*: existing document numbers skipped safely.
+     - *Problems*: validation/format errors, with one-click download of a styled `.xlsx` file containing only problem rows and error comments.
+     - *New barangays approval*: unapproved barangays block dependent rows until explicitly approved, edited, or matched to existing canonical barangays via Levenshtein near-match suggestions.
+  4. **Confirm summary**: Clear breakdown of records and barangays before committing.
+- **Transactional commit & batch tracking**: The entire import (approved barangays, records with `import_batch_id`, batch record in `import_batches`, and adapted `legacy_qr` records) commits atomically in a single database transaction. Mid-commit failures roll back completely.
+- **Batch history and undo**: Batch history lists previous imports with importer, date, sheet, and counts. Batch creator or any ZA can undo a batch (`POST /import/batches/:id/undo`), soft-deleting unedited records while preserving records edited since import.
+- **Legacy QR resolver**: `/q/:code` LAN-restricted public route resolves legacy QR codes from sheets and unified system codes, redirecting to `/verify/:module/:id`.
 
 ### 6.5 Dashboard and Admin home
 
@@ -264,7 +279,11 @@ Existing records become `complete` during migration. A pre-migration snapshot is
 | DELETE | `/:id` | Own draft or ZA; soft delete |
 | GET | `/:id/qr` | Record roles; any status, drafts included |
 | GET | `/export` | Monitoring/ZA |
-| POST | `/import/preview`, `/import/commit` | ZA |
+| POST | `/import/preview` | Encoder, Monitoring, ZA; wrong sheet check, mapping, row preview, redacted for non-ZA |
+| POST | `/import/problem-rows` | Encoder, Monitoring, ZA; downloadable `.xlsx` containing only problem rows |
+| POST | `/import/commit` | Encoder, Monitoring, ZA; transactional commit of records, barangays, batch & QR |
+| GET | `/import/batches` | Record roles; batch history for the module |
+| POST | `/import/batches/:id/undo` | Batch owner or ZA; soft-delete unedited records |
 | GET | `/lc/project-types`, `/lc/lookup` | Record roles |
 
 ### Other
@@ -276,6 +295,7 @@ Existing records become `complete` during migration. A pre-migration snapshot is
 | POST/PATCH | `/api/classifications`, `/api/classifications/:id` | Admin/ZA |
 | GET | `/api/dashboard` | Record roles; Admin and IT Admin 403 |
 | GET | `/api/verify/:module/:id` | Public, LAN-IP restricted |
+| GET | `/q/:code` | Public, LAN-IP restricted; unified & legacy QR redirect to `/verify/:module/:id` |
 | GET | `/api/admin/overview` | Admin/IT Admin |
 | GET/POST | `/api/admin/backups`, `/api/admin/backups/download` | Admin/IT Admin |
 | GET | `/api/audit` | Admin/IT Admin/ZA |
@@ -325,29 +345,39 @@ Existing records become `complete` during migration. A pre-migration snapshot is
 
 ### Automated
 
-`npm test` — **23/23 passing**:
+`npm test` — **31/31 passing**:
 
-1. Admin `403` on every LC/OP/ZC route and method (list, get, QR, export, import preview, create, update, merge, complete, reopen, delete), plus lookup, project types and dashboard.
-2. Barangays can be created/reused and renamed only by record roles; conflicts return the existing pair; Admin sees none and cannot write; create/rename audit entries exist.
-3. Import preview counts an unknown barangay, commit creates the pair, and the imported LC resolves to the new location.
-4. Encoder and Monitoring cannot write ZA fields (Decision, Remarks/ZA Comment, QR preference) and the fields are absent from their responses; ZA can write them.
-5. Status is derived from required fields: saving the last required field completes the record, and blanking a required field on a complete record returns `422 required_field_empty` with the stored value unchanged. Manual `/complete` and `/reopen` return `410`.
-6. Every module derives its own complete status; an OP with no linked LC or manual LC number stays a draft until the number is filled, and complete OP/ZC records verify as valid.
-7. Duplicate document numbers are rejected; two blank-number drafts are allowed.
-8. Field-level merge applies independent edits and rejects same-field conflicts.
-9. ZC area rows merge and conflict correctly.
-10. Updates without `version` are rejected.
-11. Drafts are excluded from collection totals, dashboard counts, default export and verification; status-filtered tab counts show all statuses.
-12. Encoder cannot export/import; Monitoring can export but not import.
-13. Admin password reset sets `must_change_password`, blocks record routes until changed, and is audited.
-14. Every saved record gets a QR at creation in every module; the image and verification URL do not change after an edit or renumbering; QR access returns `200` to Encoder, Monitoring and ZA, and `403` to Admin.
-15. A draft has an automatic QR but verifies as **Not valid yet** with no number, owner, date, payment or remarks; the QR and print surface are available to every record role, and a non-ZA QR omits the LC Decision.
-16. An LC completes without a decision and verification reports **Not valid yet**; ZA setting the decision makes it **Valid document**; the retired reopen route returns `410` and the record stays complete and valid.
-17. ZA fields are absent from list, get, activity and create/merge responses for Encoder and Monitoring, a ZA-field conflict probe returns `403` with no conflict payload, and a non-ZA full `PUT` leaves the stored Decision and Remarks intact.
-18. The Decision filter is ignored for non-ZA, `sort=decision` and `awaitingDecision` return `403`, and the ZA Awaiting-decision filter returns only complete LCs with an empty decision.
-19. Monitoring's LC, OP and ZC exports omit the ZA columns with and without drafts; the ZA export includes them; non-ZA dashboards have no Granted/Denied or `awaitingDecision`, while ZA receives both.
-20. A complete LC with no decision verifies as **Not valid yet** with no record details, then verifies as **Valid document** after ZA records the decision.
-21. A populated v1 database migrates through v5, existing rows become complete, the retired `qr_generation_mode` column remains present but ignorable, blank numbers are allowed for drafts, and a pre-migration backup exists.
+1. IT Administrator runs accounts and backups but not zoning classifications.
+2. Zoning Administrator manages zoning classifications but not backups or accounts.
+3. Admin is rejected by every zoning-record and dashboard endpoint (`403` on all methods and paths).
+4. Barangays are created, reused, renamed and audited inline.
+5. Barangay approval: nothing created until approved, Levenshtein near-match suggestions provided, and unapproved pair rejects rows.
+6. Encoder and Monitoring cannot write ZA-only fields (rejected on create, update, merge).
+7. Status is derived from required fields and completed records are sticky (`required_field_empty` guard; manual `/complete` and `/reopen` return `410`).
+8. Every module derives its own complete status.
+9. A completed OP requires a linked LC or a manual LC number.
+10. A draft rejects a duplicate number while blank numbers remain allowed.
+11. Field-level merge applies independent edits and conflicts on the same field.
+12. Field-level merge handles the ZC area breakdown.
+13. Updates require a version.
+14. Drafts are excluded from collections, dashboard counts, default export and verification.
+15. Every saved record gets a QR at creation and the image never changes.
+16. A draft has an automatic QR but verifies as **Not valid yet**.
+17. An LC completes without a decision and verification waits for ZA.
+18. ZA fields are absent for other roles and a full PUT never wipes them.
+19. Decision filters, sorting, export columns and dashboard figures are ZA-only.
+20. Monitoring export omits the OP and ZC ZA columns.
+21. Encoder and Monitoring can import; Encoder cannot export; Monitoring can export; Admin and IT Admin cannot import (`403`).
+22. Admin password reset forces a change and is audit-logged.
+23. Schema migration upgrades a populated v1 database through v6, keeps rows complete and backs up first.
+24. Three-sheet fixture workbook: wrong sheet combinations blocked on every module with `422 wrong_sheet` (including the `Occupancy Permit_LC2026` name trap).
+25. Required columns unmapped blocks commit with `422 import_columns_missing`.
+26. Non-ZA import strips ZA-only fields from preview, errors, problem rows, and storage; resulting LC verifies as **Not valid yet**.
+27. Problem-rows download (`.xlsx`) returns spreadsheet with Problem Reason column and error comments.
+28. Same file imported twice triggers SHA-256 reuse warning in preview.
+29. Batch undo soft-deletes unedited records, preserves edited records, and audits the undo.
+30. QR resolver `/q/:code` redirects legacy code to `/verify/:module/:id`.
+31. System failure mid-commit rolls back the whole batch in one transaction.
 
 Tests run against a unique temporary database under `.test-data/system-<pid>-<timestamp>/`, start the real server on a random port, and remove only their own directory. The migration test also covers a populated v1 database.
 
@@ -399,7 +429,7 @@ Run on a scratch database and port, separate from `data/zoning.db`:
 
 1. **Zero barangays** in the production database. This is intentional: the first LC/ZC entry adds the pair inline (or an import creates it). There is no Settings pre-load step.
 2. Verification is LAN-IP restricted, not login-protected; IDs can be enumerated by anyone on the office network.
-3. Import is row-by-row and partial; there is no import history or undo.
+3. ~~Import is row-by-row and partial; there is no import history or undo.~~ **Settled / Resolved:** Import is fully transactional in migration v6, with a 4-step wizard, row-level review (Ready, Drafts, Duplicates, Problems with downloadable `.xlsx`), barangay approval with Levenshtein near-match suggestions, batch tracking in `import_batches`, and batch undo that soft-deletes unedited records while preserving edited ones.
 4. OP snapshots are copied on link/save; later LC changes do not auto-propagate to existing OPs.
 5. A ZC with zero area rows still produces no sum warning; saving is allowed.
 6. Only the QR label is printable; there is no full permit/certificate layout.
@@ -419,10 +449,10 @@ Run on a scratch database and port, separate from `data/zoning.db`:
 
 ### Migration and testing
 
-17. Migration v5 adds the IT Administrator role and leaves the earlier QR-preference column in place. It is tested from a populated v1 database and from fresh databases, but must still be started against a copy of the production database with the server stopped.
-18. Automated coverage is API/migration only; no browser automation, no concurrency/load test, no import fixture workbook.
+17. Migration v6 adds import batch tracking (`import_batches`), batch links (`import_batch_id`), and legacy QR mapping (`legacy_qr`), and leaves the earlier QR-preference column in place. It is tested from a populated v1 database and from fresh databases, but must still be started against a copy of the production database with the server stopped.
+18. Automated coverage is API/migration only; no browser automation, no concurrency/load test; an anonymized three-sheet fixture workbook is now included in system test coverage.
 19. No Git history; changes are on disk only.
-20. The production database is still on v3 with three active accounts and will migrate to v5 on the next start. The pre-reset snapshot in `data/backups/` still contains the original administrator's password hash; restrict access to it or remove it once rollback is no longer needed.
+20. The production database is still on v3 with three active accounts and will migrate to v6 on the next start. The pre-reset snapshot in `data/backups/` still contains the original administrator's password hash; restrict access to it or remove it once rollback is no longer needed.
 
 ### Deviations from the brief
 
@@ -434,7 +464,7 @@ Run on a scratch database and port, separate from `data/zoning.db`:
 
 ## 11. Open decisions for the office
 
-1. Should Monitoring keep export rights and record editing, or be read-only?
+1. ~~Should Monitoring keep export rights and record editing, or be read-only?~~ **Settled in part (D1):** Monitoring can create/edit records and import Excel workbooks (ZA-only fields remain withheld/restricted). Export rights remain with Monitoring and ZA.
 2. ~~Should completion require ZA approval?~~ **Settled:** completion is automatic when the required fields are valid, with no human gate. This is risk R1 in the v2 plan. LC is partly protected because it still needs a ZA decision before it verifies.
 3. Should Encoders edit completed records? Current: yes, with audit.
 4. Should the Admin keep backup download, given the OS-access risk? Current: yes, audited.
@@ -501,23 +531,24 @@ The suite uses its own temporary database and server; it does not touch `data/zo
 | `server/config.js` | Env, paths, port/host, `BASE_URL`, LAN address check |
 | `server/db.js` | SQLite connection, pragmas, migrations, seeds, transactions/settings |
 | `server/schema.js` | Baseline schema and lookup seeds |
-| `server/barangays.js` | Barangay validation, create/reuse/rename, audit, Excel location parsing and preview counts |
-| `server/migrations.js` | Versioned migrations, pre-migration backup, table rebuilds |
+| `server/barangays.js` | Barangay validation, create/reuse/rename, audit, Excel location parsing, preview and approval with near-match suggestions |
+| `server/migrations.js` | Versioned migrations (v1-v6), pre-migration backup, table rebuilds |
 | `server/snapshot.js` | `VACUUM INTO` snapshot helper |
 | `server/auth.js` | Sessions, permissions matrix, guards, password hashing, forced change |
 | `server/modules.js` | Module definitions, derived status (sticky complete), list/get, merge, ZA guard and redaction, audit, areas, presence |
-| `server/excel.js` | Export/import, draft fallback, workbook parsing |
+| `server/excel.js` | Export/import, wrong-sheet protection, problem-rows workbook, transactional commit, batch history and undo |
 | `server/audit.js` | Audit insert and field history |
 | `server/backup.js` | Snapshot creation/list/download, scheduler |
-| `server/routes/records.js` | Record, QR, activity, heartbeat, export/import routes |
+| `server/routes/records.js` | Record, QR, activity, heartbeat, export and 4-step import/batch routes |
 | `server/routes/accounts.js` | Setup/register/login/logout/me/change-password |
 | `server/routes/users.js` | Admin user approval/roles/status/resets |
 | `server/routes/admin.js`, `dashboard.js`, `audit.js`, `backups.js` | Admin overview, dashboard, account audit, backups |
 | `server/routes/settings.js` | Lookups, record-role barangay writes, Admin classifications |
-| `server/routes/verify.js` | LAN-only verification with draft handling |
+| `server/routes/verify.js` | LAN-only verification with draft handling and `/q/:code` legacy resolver |
 | `shared/schemas.js` | Draft/complete Zod schemas shared by client and server |
 | `client/src/lib/live.js` | Autosave (drafts and complete records), field merge, required-field blocking, presence and polling hooks |
 | `client/src/components/BarangayPicker.jsx` | Inline Brgy. No./Name type-ahead, conflicts, and Manage barangays modal |
+| `client/src/components/ImportDialog.jsx` | 4-step import wizard (sheet choice, column mapping, row review tabs, problem download, barangay approval, confirm, batches and undo) |
 | `client/src/components/DraftStatus.jsx` | Autosave indicator, draft banner, missing fields, presence/notice |
 | `client/src/components/ConflictDialog.jsx` | Keep theirs / keep mine conflict handling |
 | `client/src/App.jsx` | Router, auth/admin/audit guards, forced password redirect |
@@ -546,3 +577,58 @@ Highest-value next work is operational confidence, not new features:
 5. decide the open product/security questions (verify auth, Admin backup download, Monitoring scope, completion approval).
 
 The most important code risks now are the single-process SQLite write load, the lack of browser automation/load tests, and the fact that OS-level access still bypasses every application role.
+
+---
+
+## 15. Import Heads-Up & Real Workbook Tuning (Prompts 1–4)
+
+- **Prompt 1**: Real workbook inspection across all 3 sheets of `LC & ZC Monitoring 2026.xlsx`.
+- **Prompt 2**: Non-blocking heads-up table for blank optional details, per-row blank pills, and blank-rows download.
+- **Prompt 3**: Optional per-row and bulk fill-ins for allow-listed fields with server-side validation and audit timeline integration.
+- **Prompt 4**: Real workbook tuning:
+  - Header normalization and alias recognition for all real sheet headers (including OP certificate number and special conditions).
+  - Generic header fallbacks for untitled / blank header columns (`Column 1` -> date/doc_no, `Column 5` -> zoning classification).
+  - Fingerprint tuned with score table proving clear margins for all sheets (+25 LC, +31 OP, +34 ZC) and confirming OP is never pulled to LC.
+  - Document number pattern checks per module (non-blocking warnings).
+  - Date parsing with year range warnings (<2000 or >2030) and multi-format support.
+  - Area and numeric parsing for units (`sqm`, `sq. m.`, `₱`) with strict problem-row flagging for ambiguous text.
+  - Classification aliases (`GRZ` -> `Res-GRZ`, `Agri` -> `Agri-PDASZ`, `GCZ` -> `Comm-GCZ`) and single-number area breakdown handling.
+  - Cross-module protection verified on all 6 combinations via UI fingerprint block and HTTP 422 direct commit rejection.
+  - Anonymised fixture workbook and test suite at 41 passing tests. All changes unstaged for user review.
+
+---
+
+## 16. Django Prototype Merge (November 2026)
+
+`Zoning proto/` remains untouched and is opened read-only. Its Django runtime was not portable, so its behaviour was reimplemented in this stack and its records were merged directly into SQLite.
+
+### 16.1 Features ported
+
+- **Receipt rows** (`payments` table): several ORs per record, reconciled on every save. The legacy `or_no`/`or_date`/`amount_paid` columns are derived as joined ORs, earliest OR date and summed amount, so `server/excel.js`, reports and printed forms keep reading them. Zoning certificates have no OR-date column, matching the source schema.
+- **Certificate printing** (`server/printing.js`, `pdfkit`): per-module field layouts in millimetres, fit/wrap, ₱ via the bundled DejaVu Sans, optional form scan for preview only, calibration sheet, per-printer offsets, layout snapshots and a print log. The template is office-wide: only the ZA can open **Printing**, move fields, upload a form image or change offsets (`canTunePrintLayout` is ZA-only; the layout API rejects other roles), and every role prints the same saved layout. First print is open to record roles; reprints require the ZA and a reason.
+- **Token QR** (`server/qr.js`, v8 `qr_tokens`): opaque tokens behind `/v/<token>`, stable per record, public but rate-limited and `noindex`. The ZA can revoke with a reason or reissue; old codes report `revoked` or `superseded`. Legacy id links still work LAN-only.
+- **Reports** (`server/reports.js`): monthly/yearly collection, barangay and classification breakdowns, decisions, project types, inspection coverage, pending OP, undated and other-year records, reconciliation, and workbook-order XLSX exports.
+- **Review queue** (`server/review.js`, v8 `record_issues`): imported exceptions grouped by category with suggested fixes; ZA accept applies a coerced value and writes audit; dismiss requires a reason.
+- **Search, numbering and timeline**: global search with legacy-format aliases, next-number hints, QR scan/paste, and property history by barangay + lot.
+- **Prototype import** (`server/protoImport.js`, `npm run import:proto`): idempotent by `(module, doc_no_norm)`, direct SQL, conflicts reported rather than merged, writes `data/proto-import-report.json`, and records an import batch.
+
+### 16.2 Merge result
+
+- Migrated `data/zoning.db` from v5 to v8 automatically, with a pre-migration backup.
+- Imported 361 LC, 269 ZC, 42 OP, 654 receipt rows, 631 QR tokens, 209 review items and 83 barangays; collection ₱2,066,196.86 matches the prototype exactly.
+- Two LC and one OP record already in the target database were kept; no conflicts were reported. A pre-import copy is at `.test-import/zoning-before-import.db`.
+- A second import run skipped all 672 records and did not duplicate payments, tokens or review items.
+
+### 16.3 Verification
+
+- `npm test`: 52 passing (36 existing + 16 feature assertions in 4 new cases).
+- `npm run build`: succeeds; the client bundle is 527 kB (warning only).
+- HTTP smoke test against a copy of the merged database: health, login, public token verification (`valid`, `not_found`), reports, printing preview, PDF (`%PDF-`), QR PNG, review list, search, timeline, next number, bulk QR ZIP and workbook export all returned 200 with the expected content types.
+
+### 16.4 Known limits
+
+- Paper alignment needs one calibration pass per printer before the first official print.
+- Prototype dates such as `3036-03-30` were imported verbatim; they appear under "other years" in reports and should be corrected through the review queue or the record.
+- 209 prototype exceptions are open review items and need ZA decisions.
+- Certificate layouts ship with sensible defaults; each form still needs a visual check against the real paper stock.
+

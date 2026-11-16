@@ -29,6 +29,12 @@ export const config = {
   trustProxy: process.env.TRUST_PROXY === '1',
   distDir: path.join(root, 'dist'),
   importDir: path.join(dataDir, 'imports'),
+  assetDir: resolveDir(process.env.ASSET_DIR, path.join(dataDir, 'assets')),
+  attachmentDir: resolveDir(process.env.ATTACHMENT_DIR, path.join(dataDir, 'attachments')),
+  // Opaque `/v/<token>` verification is public (rate limited, noindex); the
+  // legacy id-based `/verify/:module/:id` page stays LAN-only. Set
+  // VERIFY_PUBLIC=0 to keep both on the office network.
+  verifyPublic: process.env.VERIFY_PUBLIC !== '0',
 }
 
 fs.mkdirSync(config.importDir, { recursive: true })

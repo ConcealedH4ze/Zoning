@@ -35,7 +35,25 @@ export function permissionsFor(role) {
     canManageBackups: systemAdministrator,
     canAccessSettings: systemAdministrator || role === 'za',
     canExport: role === 'monitoring' || role === 'za',
-    canImport: role === 'za',
+    canImport: recordRole,
+    // Printing, QR and reporting capabilities ported from the Django build.
+    canPrintCertificate: recordRole,
+    canReprint: role === 'za',
+    // One office-wide certificate template: only the ZA may move fields or
+    // replace the form image, and every role prints with that saved layout.
+    canTunePrintLayout: role === 'za',
+    canManagePrinters: role === 'za',
+    canRevokeQr: role === 'za',
+    canBulkQr: recordRole,
+    canViewReports: role === 'monitoring' || role === 'za',
+    canExportReports: role === 'monitoring' || role === 'za',
+    canReviewIssues: role === 'za',
+    // Adaptability Plan additions:
+    canManageTerms: role === 'za',
+    canManageTemplates: role === 'za',
+    canPrintOfficial: role === 'za',
+    canCloseYear: role === 'za',
+    canManageAttachments: recordRole,
   }
 }
 

@@ -3,9 +3,21 @@ import { api } from './api.js'
 
 const numericText = (value) => /^-?\d+(\.\d+)?$/.test(value.replace(/[,\s]/g, ''))
 
+// Receipt rows are compared as one list, the same way the server does.
+const paymentRows = (rows) =>
+  (Array.isArray(rows) ? rows : [])
+    .map((row) => ({
+      or_no: String(row?.or_no ?? '').trim(),
+      or_date: String(row?.or_date ?? '').trim(),
+      amount:
+        row?.amount === null || row?.amount === undefined || row?.amount === '' ? null : Number(row.amount),
+    }))
+    .filter((row) => row.or_no || row.or_date || row.amount !== null)
+
 export function comparable(value) {
   if (value === null || value === undefined || value === '') return null
   if (Array.isArray(value)) {
+    if (value.some((row) => row && ('or_no' in row || 'amount' in row))) return paymentRows(value)
     return value
       .map((area) => ({
         classification_id:

@@ -7,13 +7,14 @@ import { useToast } from '../lib/toast.jsx'
 import { MODULES } from '../modules.js'
 import { formatDate, todayISO } from '../lib/format.js'
 import { mergeRemoteFields, useRecordAutosave, useRecordLive } from '../lib/live.js'
-import { Alert, Button, Field, Input, SkeletonBlock, StatusBadge, Textarea } from '../components/ui.jsx'
+import { Alert, Button, DraftAttentionProvider, Field, Input, SkeletonBlock, StatusBadge, Textarea } from '../components/ui.jsx'
 import { DocField, MoneyInput } from '../components/FormFields.jsx'
 import FormLayout, { FormSection } from '../components/FormLayout.jsx'
 import LcPicker from '../components/LcPicker.jsx'
 import ConflictDialog from '../components/ConflictDialog.jsx'
 import { ZaFieldLock, ZaFieldLockProvider, useZaFieldLock } from '../components/ZaFieldLock.jsx'
 import { AutosaveStatus, DraftBanner, REQUIRED_FINISHED_MESSAGE } from '../components/DraftStatus.jsx'
+import PaymentRows from '../components/PaymentRows.jsx'
 
 const config = MODULES.op
 
@@ -43,6 +44,7 @@ const emptyForm = () => ({
   lc_project_type: '',
   lc_special_conditions: '',
   or_no: '',
+  payments: [{ or_no: '', or_date: '', amount: '' }],
   or_date: '',
   amount_paid: '',
   za_comment: '',
@@ -59,6 +61,23 @@ function toForm(record, duplicate = false) {
     lc_approval_date: record.lc_approval_date || '',
     lc_project_type: record.lc_project_type || '',
     lc_special_conditions: record.lc_special_conditions || '',
+    payments:
+      Array.isArray(record.payments) && record.payments.length
+        ? record.payments.map((row) => ({
+            or_no: row.or_no || '',
+            or_date: row.or_date || '',
+            amount: row.amount === null || row.amount === undefined ? '' : Number(row.amount).toFixed(2),
+          }))
+        : [
+            {
+              or_no: record.or_no || '',
+              or_date: record.or_date || '',
+              amount:
+                record.amount_paid === null || record.amount_paid === undefined
+                  ? ''
+                  : Number(record.amount_paid).toFixed(2),
+            },
+          ],
     or_no: record.or_no || '',
     or_date: record.or_date || '',
     amount_paid:
@@ -77,7 +96,7 @@ function focusFirst(errors) {
   }
 }
 
-export default function OPForm() {
+export default function OPForm({ embedded = false, onClose }) {
   const { id } = useParams()
   const [searchParams] = useSearchParams()
   const duplicateId = searchParams.get('from')
@@ -345,6 +364,10 @@ export default function OPForm() {
     }
     const targetId = saved.record?.id || recordId
     toast('Everything is saved.')
+    if (embedded) {
+      onClose?.()
+      return
+    }
     navigate(targetId ? `/op/${targetId}` : '/op')
   }
 
@@ -369,7 +392,9 @@ export default function OPForm() {
 
   return (
     <ZaFieldLockProvider value={zaLock}>
+      <DraftAttentionProvider fields={source?.missing_fields || []}>
       <FormLayout
+        embedded={embedded}
         backTo={recordId ? `/op/${recordId}` : '/op'}
         backLabel={recordId ? source?.doc_no || 'Untitled draft' : 'Occupancy Permits'}
         eyebrow="Occupancy Permit"
@@ -409,7 +434,10 @@ export default function OPForm() {
               <AutosaveStatus state={autosave} disabled={!autosaveEnabled} />
             </div>
             <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
-              <Button variant="secondary" onClick={() => navigate(recordId ? `/op/${recordId}` : '/op')}>
+              <Button
+                variant="secondary"
+                onClick={() => (embedded ? onClose?.() : navigate(recordId ? `/op/${recordId}` : '/op'))}
+              >
                 Close
               </Button>
               <Button variant="primary" onClick={done}>
@@ -583,50 +611,12 @@ export default function OPForm() {
           ) : null}
         </FormSection>
 
-        <FormSection title="Payment" description="Official receipt details for the permit fees.">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field
-              label="OR No."
-              htmlFor="or_no"
-              error={errors.or_no}
-              help="The official receipt number for the fee paid."
-            >
-              <ZaFieldLock field="or_no" label="OR No.">
-                <Input id="or_no" value={form.or_no} onChange={(event) => update('or_no', event.target.value)} />
-              </ZaFieldLock>
-            </Field>
-            <Field
-              label="OR Date"
-              htmlFor="or_date"
-              error={errors.or_date}
-              help="The date written on the official receipt."
-            >
-              <ZaFieldLock field="or_date" label="OR Date">
-                <Input
-                  id="or_date"
-                  type="date"
-                  value={form.or_date}
-                  invalid={Boolean(errors.or_date)}
-                  onChange={(event) => update('or_date', event.target.value)}
-                />
-              </ZaFieldLock>
-            </Field>
-          </div>
-          <Field
-            label="Amount Paid"
-            htmlFor="amount_paid"
-            error={errors.amount_paid}
-            help="The amount collected in pesos, e.g. 1500.00."
-          >
-            <ZaFieldLock field="amount_paid" label="Amount Paid">
-              <MoneyInput
-                id="amount_paid"
-                value={form.amount_paid}
-                invalid={Boolean(errors.amount_paid)}
-                onChange={(value) => update('amount_paid', value)}
-              />
-            </ZaFieldLock>
-          </Field>
+        <FormSection title="Payments" description="Official receipts for the permit fees. One row per OR.">
+          <PaymentRows
+            payments={form.payments}
+            warnings={source?.payment_warnings || []}
+            onChange={(rows) => setForm((current) => ({ ...current, payments: rows }))}
+          />
         </FormSection>
 
         {canViewZa ? (
@@ -658,6 +648,7 @@ export default function OPForm() {
           </Alert>
         ) : null}
       </FormLayout>
+      </DraftAttentionProvider>
 
       <ConflictDialog
         conflict={conflict}

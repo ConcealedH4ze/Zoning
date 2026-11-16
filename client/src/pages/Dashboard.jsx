@@ -123,11 +123,6 @@ export default function Dashboard() {
         eyebrow="Overview"
         title="Dashboard"
         description={`Zoning records for ${monthLabel(data?.month) || 'this month'}.`}
-        actions={
-          <Link to="/lc/new" className="btn btn-primary">
-            <Plus size={15} /> New Locational Clearance
-          </Link>
-        }
       />
 
       {error ? (

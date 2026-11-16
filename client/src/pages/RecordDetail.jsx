@@ -1,6 +1,17 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, Copy, Pencil, Printer, ShieldCheck, Trash2 } from 'lucide-react'
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  FileSpreadsheet,
+  Pencil,
+  Printer,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react'
 import { api } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
 import { useToast } from '../lib/toast.jsx'
@@ -18,8 +29,12 @@ import {
   StatusBadge,
   ZaReadOnly,
 } from '../components/ui.jsx'
-import { ConfirmDialog } from '../components/Modal.jsx'
+import { ConfirmDialog, Modal } from '../components/Modal.jsx'
 import QrPanel from '../components/QrPanel.jsx'
+import CertificatePrintDialog from '../components/CertificatePrintDialog.jsx'
+import LCForm from './LCForm.jsx'
+import OPForm from './OPForm.jsx'
+import ZCForm from './ZCForm.jsx'
 
 function ZaBlock({ value, canEdit, label }) {
   if (!canEdit) return <ZaReadOnly value={value} label="Zoning Administrator only" />
@@ -40,6 +55,129 @@ function TextValue({ children }) {
   return <span className="whitespace-pre-wrap">{children}</span>
 }
 
+function ImportSourceSection({ importSource }) {
+  const [open, setOpen] = useState(false)
+  const [rawOpen, setRawOpen] = useState(false)
+  if (!importSource) return null
+
+  const cleaned = importSource.issues?.cleaned || []
+  const mapped = importSource.issues?.mapped || []
+  const unreadable = importSource.issues?.unreadable || []
+  const allModified = [...cleaned, ...mapped]
+  const original = importSource.original || {}
+  const rawKeys = Object.keys(original)
+
+  return (
+    <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[13px] shadow-sm overflow-hidden">
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        className="w-full flex items-center justify-between p-3.5 text-left bg-[var(--surface-2)] hover:bg-[var(--surface-3)] transition-colors cursor-pointer"
+        aria-expanded={open}
+      >
+        <div className="flex items-center gap-2">
+          <FileSpreadsheet size={16} className="text-[var(--accent)] shrink-0" />
+          <span className="font-semibold text-[13.5px] text-[var(--ink)]">
+            Imported from Excel
+          </span>
+          <span className="text-[12px] text-[var(--ink-3)]">
+            Sheet “{importSource.sheet_name}”, row {importSource.sheet_row}
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          {unreadable.length > 0 ? (
+            <span className="rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-300/40 px-1.5 py-0.5 text-[11px] font-medium">
+              ⚠️ {unreadable.length} unreadable
+            </span>
+          ) : null}
+          {allModified.length > 0 ? (
+            <span className="rounded bg-[var(--surface-3)] px-1.5 py-0.5 text-[11px] text-[var(--ink-2)]">
+              {allModified.length} cleaned / mapped
+            </span>
+          ) : null}
+          {open ? <ChevronDown size={15} className="text-[var(--ink-3)]" /> : <ChevronRight size={15} className="text-[var(--ink-3)]" />}
+        </div>
+      </button>
+
+      {open ? (
+        <div className="p-3.5 space-y-3.5 border-t border-[var(--border)]">
+          <p className="text-[12px] text-[var(--ink-3)]">
+            Imported in batch #{importSource.batch_id} from spreadsheet row {importSource.sheet_row}.
+          </p>
+
+          {unreadable.length > 0 ? (
+            <div className="rounded-md border border-amber-300/60 bg-amber-500/10 p-3 space-y-1.5 text-[12.5px] text-amber-900 dark:text-amber-200">
+              <p className="font-semibold flex items-center gap-1.5">
+                <AlertTriangle size={14} className="shrink-0" /> Could not read safely from Excel (left blank):
+              </p>
+              <ul className="list-disc pl-5 space-y-1 text-[12px]">
+                {unreadable.map((u, i) => (
+                  <li key={i}>
+                    <strong>{u.field}</strong>: was <code className="font-mono bg-black/10 dark:bg-white/10 px-1 rounded">"{u.original}"</code>
+                    {u.reason ? ` — ${u.reason}` : ''}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          {allModified.length > 0 ? (
+            <div className="space-y-1.5">
+              <p className="font-medium text-[12.5px] text-[var(--ink)]">
+                Values normalized or mapped from spreadsheet:
+              </p>
+              <div className="overflow-x-auto rounded border border-[var(--border)]">
+                <table className="w-full text-left text-[12px]">
+                  <thead className="bg-[var(--surface-2)]">
+                    <tr>
+                      <th className="p-2">Field</th>
+                      <th className="p-2">Original in Excel</th>
+                      <th className="p-2">Stored Value</th>
+                      <th className="p-2">Rule / Note</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {allModified.map((m, i) => (
+                      <tr key={i} className="border-t border-[var(--border)]">
+                        <td className="p-2 font-medium">{m.field}</td>
+                        <td className="p-2 font-mono text-[11.5px] text-[var(--ink-2)]">{m.original}</td>
+                        <td className="p-2 font-medium text-[var(--ink)]">{String(m.stored ?? '—')}</td>
+                        <td className="p-2 text-[11.5px] text-[var(--ink-3)]">{m.rule || 'Cleaned format'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
+
+          {rawKeys.length > 0 ? (
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => setRawOpen((prev) => !prev)}
+                className="text-[12px] text-[var(--accent)] hover:underline inline-flex items-center gap-1 cursor-pointer"
+              >
+                {rawOpen ? 'Hide full original Excel row' : 'View full original Excel row'}
+              </button>
+              {rawOpen ? (
+                <div className="mt-2 rounded bg-[var(--surface-2)] p-2.5 border border-[var(--border)] max-h-[220px] overflow-auto text-[11.5px] space-y-1">
+                  {rawKeys.map((k) => (
+                    <div key={k} className="flex gap-2">
+                      <span className="font-medium text-[var(--ink)] min-w-[140px] shrink-0">{k}:</span>
+                      <span className="font-mono text-[var(--ink-2)] break-all">{String(original[k] ?? '—')}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 export default function RecordDetail({ moduleKey }) {
   const { id } = useParams()
   const config = MODULES[moduleKey]
@@ -50,6 +188,8 @@ export default function RecordDetail({ moduleKey }) {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const [printOpen, setPrintOpen] = useState(false)
+  const [editOpen, setEditOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [history, setHistory] = useState(null)
   const [refreshKey, setRefreshKey] = useState(0)
@@ -209,9 +349,18 @@ export default function RecordDetail({ moduleKey }) {
                 <Trash2 size={15} />
               </Button>
             ) : null}
-            <Link to={`/summary/${moduleKey}/${record.id}`} className="btn btn-secondary">
-              <Printer size={14} /> Print summary
-            </Link>
+            <button type="button" className="btn btn-secondary" onClick={() => setPrintOpen(true)}>
+              <Printer size={14} /> Certificate
+            </button>
+            {record.barangay_id || record.lot_no ? (
+              <Link
+                to={`/timeline?barangay_id=${encodeURIComponent(record.barangay_id || '')}&lot_no=${encodeURIComponent(record.lot_no || '')}`}
+                className="btn btn-secondary"
+                title="Every clearance, certificate and permit for this lot"
+              >
+                Property history
+              </Link>
+            ) : null}
             {!isDraft ? (
               <Link
                 to={`/${moduleKey}/new?from=${record.id}`}
@@ -221,9 +370,9 @@ export default function RecordDetail({ moduleKey }) {
                 <Copy size={14} /> Copy as new
               </Link>
             ) : null}
-            <Link to={`/${moduleKey}/${record.id}/edit`} className="btn btn-primary">
+            <button type="button" className="btn btn-primary" onClick={() => setEditOpen(true)}>
               <Pencil size={14} /> {isDraft ? (canViewZa ? 'Continue draft' : 'Edit submission') : 'Edit'}
-            </Link>
+            </button>
           </div>
         </div>
       </div>
@@ -394,6 +543,8 @@ export default function RecordDetail({ moduleKey }) {
               ) : null}
             </>
           ) : null}
+
+          <ImportSourceSection importSource={data.importSource} />
         </div>
 
         <aside className="space-y-4">
@@ -404,6 +555,8 @@ export default function RecordDetail({ moduleKey }) {
               moduleKey={moduleKey}
               recordId={record.id}
               draft={isDraft}
+              canRevoke={Boolean(permissions?.canRevokeQr)}
+              onChanged={() => setRefreshKey((value) => value + 1)}
             />
           ) : null}
 
@@ -431,7 +584,13 @@ export default function RecordDetail({ moduleKey }) {
                     <p className="mt-0.5 text-[13px] text-[var(--ink)]">
                       {entry.action === 'create'
                         ? 'Created the record'
-                        : entry.action === 'complete'
+                        : entry.action === 'import'
+                          ? entry.old_value && Number(entry.old_value) > 0
+                            ? `Imported (${entry.old_value} ${Number(entry.old_value) === 1 ? 'detail' : 'details'} added during import)`
+                            : entry.new_value
+                              ? `Imported from Excel (Batch #${entry.new_value})`
+                              : 'Imported from Excel'
+                          : entry.action === 'complete'
                           ? canViewZa
                             ? 'Marked the record complete'
                             : 'Submitted the record to ZA'
@@ -487,6 +646,39 @@ export default function RecordDetail({ moduleKey }) {
           ) : null}
         </aside>
       </div>
+
+      <Modal
+        open={editOpen}
+        onClose={() => {
+          setEditOpen(false)
+          setRefreshKey((value) => value + 1)
+        }}
+        title={`Edit ${record.doc_no || 'untitled draft'}`}
+        description="Changes save automatically and are checked against edits made by others."
+        width="max-w-4xl"
+      >
+        {moduleKey === 'lc' ? <LCForm embedded onClose={() => {
+          setEditOpen(false)
+          setRefreshKey((value) => value + 1)
+        }} /> : null}
+        {moduleKey === 'op' ? <OPForm embedded onClose={() => {
+          setEditOpen(false)
+          setRefreshKey((value) => value + 1)
+        }} /> : null}
+        {moduleKey === 'zc' ? <ZCForm embedded onClose={() => {
+          setEditOpen(false)
+          setRefreshKey((value) => value + 1)
+        }} /> : null}
+      </Modal>
+
+      <CertificatePrintDialog
+        key={`${moduleKey}-${record.id}`}
+        open={printOpen}
+        onClose={() => setPrintOpen(false)}
+        moduleKey={moduleKey}
+        recordId={record.id}
+        onPrinted={() => setRefreshKey((value) => value + 1)}
+      />
 
       <ConfirmDialog
         open={confirmOpen}

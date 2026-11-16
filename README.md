@@ -1,6 +1,6 @@
 # OCPDC Zoning — City of Laoag
 
-Offline web system for encoding **Locational Clearances (LC)**, **Occupancy Permits (OP)** and **Zoning Certificates (ZC)**, with shared drafts and autosave, automatic status and QR assignment, QR verification, ZA-only Decision and Remarks, a QR on every record, and Excel import/export.
+Offline web system for encoding **Locational Clearances (LC)**, **Occupancy Permits (OP)** and **Zoning Certificates (ZC)**, with shared drafts and autosave, automatic status and QR assignment, public token verification, ZA-only Decision and Remarks, multiple OR receipts per record, certificate printing on the official forms, reports, a review queue and Excel import/export.
 
 Built for a single office PC or small server on the LGU Laoag local network. No cloud services, no external CDNs; fonts, icons and scripts are all served from this machine.
 
@@ -18,8 +18,13 @@ Built for a single office PC or small server on the LGU Laoag local network. No 
 | Accounts | Registration with Admin approval, approve/disable/reset password, forced password change after a reset, self-service password change, idle session timeout |
 | Document numbers | Free-form, unique per module, case-insensitive with trimmed spaces, with a link to the conflicting record and a last-used hint |
 | Concurrency | Required version numbers plus field-level merge; two people editing different fields both succeed, while the same field prompts a keep-mine/keep-theirs conflict |
-| QR | **Available to every record role.** Every record gets its QR automatically at first save. Encoder, Monitoring and ZA can view the code, download the PNG, copy it and print the 90 × 55 mm label. The code is stable — it encodes the verification link and does not change when fields are edited. Public `/verify` keeps printed labels working |
-| Verification | LAN-only page showing document no., owner, date and status. No payment or internal remarks |
+| QR | **Available to every record role.** Every record gets its QR automatically at first save, and the code is stable — it encodes an opaque `/v/<token>` link that survives renumbering and edits. Encoder, Monitoring and ZA can view the code, download the PNG, copy it and print the 90 × 55 mm label. The ZA can withdraw a code or issue a replacement; withdrawn and replaced codes verify with an explicit notice |
+| Verification | Public `/v/<token>` page showing document no., owner, date and status, rate-limited and marked `noindex`. The older id-based `/verify/<module>/<id>` page still works on the office network. Neither shows payments or internal remarks |
+| Receipts | Any record can hold several OR rows (split payments) with OR number, OR date and amount; the legacy `or_no`/`or_date`/`amount_paid` columns stay in sync as a summary so exports, reports and printed forms keep working. Duplicate OR numbers across records raise a non-blocking warning |
+| Printing | **Print certificate** for LC, ZC and OP renders the values and the QR on the blank form at millimetre positions, using an embedded DejaVu font for ₱. The template is **office-wide and ZA-only to set**: one saved layout per document type is used by every encoder, monitoring staff member and ZA. Includes a calibration sheet, per-printer offsets, an optional form scan for preview only, a reprint guard that requires the ZA and a reason, and a print log |
+| Reports | Yearly and monthly collection, barangay and classification breakdowns, Granted/Denied counts, inspection coverage, granted LCs with no OP, undated records, other years, and a reconciliation line. Workbook-layout `.xlsx` exports per module |
+| Review queue | Rows imported from the prototype workbook that need a ZA decision, grouped by problem. Accepting applies and audits the correction; dismissing requires a reason |
+| Search and history | Global search by number, owner, lot, OR no., barangay or legacy number format, QR scan/paste box, and a property-history timeline linking every LC, ZC and OP for one lot |
 | Collections | Read-only total collection footer on filtered LC tables, and a summary line in exports |
 | Excel | Export `.xlsx`/CSV in the original column order; import `.xlsx` with sheet choice, column mapping preview and duplicate check |
 | Dashboard | Counts per module, collection this month, and for ZA only Granted vs Denied plus an **LCs awaiting decision** strip |
@@ -95,13 +100,13 @@ No barangays are pre-loaded. The first LC or ZC that needs a barangay adds it in
 
 | Role | Can do |
 | --- | --- |
-| Encoder | Create and edit drafts and records. A record becomes **Submitted** to ZA automatically once its required fields are valid; discard their own drafts. Never sees or edits ZA fields. Cannot export/import |
-| Monitoring | Everything an Encoder can, plus the dashboard and `.xlsx`/CSV export (without the ZA columns). Never sees or edits ZA fields. Cannot import |
-| Zoning Administrator | Everything a records user can, plus the LC Decision, LC/ZC Remarks, OP ZA Comment, the Awaiting decision filter, QR history, import, delete any record, and the zoning classifications list in Settings |
+| Encoder | Create and edit drafts and records. Import records from Excel into each module; discard their own drafts and undo their own imports. A record becomes **Submitted** to ZA automatically once its required fields are valid. Never sees or edits ZA fields. Cannot export |
+| Monitoring | Everything an Encoder can, plus the dashboard, `.xlsx`/CSV export (without the ZA columns) and Excel import. Never sees or edits ZA fields |
+| Zoning Administrator | Everything a records user can, plus the LC Decision, LC/ZC Remarks, OP ZA Comment, the Awaiting decision filter, QR history, Excel import, undo any import batch, delete any record, and the zoning classifications list in Settings |
 | Administrator | Approve users, change roles, reset passwords, backups, classifications. **No access to zoning records, drafts, exports, imports, the record dashboard or barangays** |
 | IT Administrator | Approve and disable accounts, reset passwords, change roles (including granting Administrator), the system audit log and database backups, but **not** the zoning classifications in Settings. **No access to zoning records, drafts, exports, imports, the record dashboard or barangays** |
 
-Only the ZA can import and delete completed records. Every record role can view QR codes and print labels. QR codes are assigned automatically; there is no button to generate one. Only Monitoring and the ZA can export, and Monitoring's export omits every ZA column. Admin manages the system but is deliberately excluded from record endpoints, so IT cannot browse zoning data through the app. The server enforces this, not just the sidebar.
+Encoder, Monitoring and the Zoning Administrator can import records from Excel. Only the ZA can delete completed records and undo someone else's import batch (users can undo their own batches). Every record role can view QR codes and print labels. QR codes are assigned automatically; there is no button to generate one. Only Monitoring and the ZA can export, and Monitoring's export omits every ZA column. Admin manages the system but is deliberately excluded from record endpoints, so IT cannot browse zoning data through the app. The server enforces this, not just the sidebar.
 
 ### Drafts and completion
 
@@ -134,13 +139,31 @@ Choosing an LC in the Occupancy Permit form fills the owner, LC approval date, p
 
 The detail page shows the live QR panel to Encoder, Monitoring and ZA, with a status badge (**Scans as Not valid yet** for a draft, **Live** for a complete record), **PNG** download, **Copy** and **Print label**. A draft label keeps the 90 × 55 mm size and carries a prominent `DRAFT — NOT VALID` watermark and badge. For non-ZA users the QR summary and label omit the LC Decision; the code still points at the same verification page.
 
-Scanning opens `/verify/<module>/<id>`. The page is read-only, shows the document number, owner, date and status with a **Valid** badge, and hides payments and internal remarks. A draft, and an LC that is complete but has no decision yet, always show **Not valid yet** without record details. The page is restricted to private/LAN addresses by the server.
+Scanning opens `/v/<token>`. The page is read-only, shows the document number, owner, date and status with a **Valid** badge, and hides payments and internal remarks. A draft, and an LC that is complete but has no decision yet, always show **Not valid yet** without record details. A withdrawn or replaced code shows that it is no longer valid, without exposing the reason.
+
+Token links are public (rate-limited, `X-Robots-Tag: noindex`, no record id) so a certificate can be checked from any phone. The older id-based `/verify/<module>/<id>` link remains LAN-only. Set `VERIFY_PUBLIC=0` to keep token links on the office network as well.
+
+On the record page, **Certificate** opens a print window over the record: the form scan with the values positioned on it, a **Calibration sheet** button, and **Print PDF**. The PDF contains only the values and the QR. The first print is free; a reprint needs the ZA role and a reason, and every print is recorded. Correct paper alignment with the printer offsets in **Printing** rather than moving each field.
+
+**One office-wide template.** Only the Zoning Administrator sees **Printing** in the menu and can move fields, upload a form image or change printer offsets. Those settings are stored once per document type, so an encoder or monitoring staff member who prints a clearance, permit or certificate gets exactly the template the ZA saved — there is no per-user copy to drift.
 
 ### Excel
 
 **Export** writes the original Excel column order plus a `TOTAL COLLECTION` line for LC. ZA exports include the Decision, Remarks and ZA Comment columns; Monitoring's export omits those columns, with or without drafts. Only complete records are exported by default; tick **Include drafts** to add them with a Status column. CSVs include a UTF-8 BOM so Excel opens ₱ and accents correctly.
 
-**Import** accepts `.xlsx` (use *Save As → Excel Workbook* for old `.xls` files), lets you choose the worksheet and map each field to a column, shows a preview and duplicate report by document number, then imports only the rows you confirm. Rows with missing required fields are imported as **drafts** so the team can finish them later. ZA-only columns are never offered to non-ZA importers. A barangay number and name that are not yet on file are created during import; the preview reports how many will be added.
+**Import** is available to **Encoder, Monitoring, and the Zoning Administrator** (Administrator and IT Administrator are strictly excluded to safeguard record confidentiality). The import flow follows a guided 4-step review process:
+
+1. **Choose file and sheet** — Accepts `.xlsx` or `.xlsm` files (up to 15 MB and 5,000 rows). An always-visible banner highlights the target module (e.g. *Importing into Locational Clearance*). The system scans worksheet headers using module-specific fingerprint scoring and automatically selects the matching sheet. If an incorrect worksheet is selected (such as trying to import an Occupancy Permit sheet into Locational Clearance), the server hard-blocks the preview and commit with `422 wrong_sheet`. Re-importing a previously uploaded file triggers an advisory SHA-256 reuse warning.
+2. **Check columns** — Automatically matches spreadsheet columns to database fields. Required columns must be mapped before proceeding. For Encoder and Monitoring users, ZA-only fields (Decision, Remarks, ZA Comment) are withheld from column mapping, preview, and storage.
+3. **Review rows** — Full row-level visibility categorized into distinct tabs:
+   - **Ready to import**: Fully valid records that will be created as completed records.
+   - **Drafts**: Rows missing optional or required fields, imported as drafts so staff can complete them later. The tab lists exactly which fields are missing in plain language.
+   - **Duplicates**: Existing document numbers that will be safely skipped.
+   - **Problems**: Invalid rows (malformed dates, unparseable numbers). Staff can download a styled `.xlsx` containing only the problem rows with embedded error comments for offline correction and re-upload.
+   - **New barangays**: Any unknown barangay number/name pairs found in the sheet are presented for review. Staff can approve them, edit the name/number, or accept a "Did you mean ...?" near-match suggestion to link to an existing canonical barangay.
+4. **Confirm summary** — Summarizes total rows, drafts, and approved barangays. On confirmation, the entire import commits inside a single database transaction. If any system failure occurs mid-commit, the entire batch rolls back cleanly.
+
+**Import batches and Undo** — Every import is recorded in `import_batches` with the file name, SHA-256 hash, sheet name, user, timestamp, and row counts. Each imported record is linked via `import_batch_id`. Users can view past imports in the **Batch history** tab. An import can be undone by the user who imported it or any Zoning Administrator. Undoing a batch soft-deletes unedited records from that batch while preserving any records that staff have modified since the import.
 
 ---
 
@@ -157,7 +180,7 @@ The interface is written for staff who are more at home with paper and Excel tha
 - **Session warning** — the last two idle minutes show “You'll be signed out in 1 minute 43 seconds” with a **Stay signed in** button.
 - **Login help** — the password has a show/hide eye, the username can be remembered on that computer, and the page explains that a forgotten password is reset by the Administrator.
 - **Help** — a `?` beside field labels gives an example, and **Help & cheat sheet** in the left menu opens a printable one-page desk guide.
-- **Printing** — each record has **Print summary** for a one-page paper-style copy, and complete records have **Copy as new** to prefill a fresh record from an old one.
+- **Printing** — each record has **Certificate** to print on the official form, and complete records have **Copy as new** to prefill a fresh record from an old one.
 
 ## 5. Backups and restore
 
@@ -183,7 +206,8 @@ npm start       # serve API + built client from one port
 - Server: Node + Express + built-in SQLite (WAL). Entry point `server/index.js`.
 - Client: React 18 + Vite + Tailwind. Entry point `client/src/main.jsx`.
 - Validation is shared in `shared/schemas.js`, used by both client and server.
-- API routes: `/api/auth`, `/api/users`, `/api/lookups`, `/api/barangays`, `/api/classifications`, `/api/dashboard`, `/api/verify`, `/api/admin`, `/api/admin/backups`, `/api/audit`, and `/api/{lc,op,zc}`.
+- API routes: `/api/auth`, `/api/users`, `/api/lookups`, `/api/barangays`, `/api/classifications`, `/api/dashboard`, `/api/verify`, `/api/printing`, `/api/reports`, `/api/review`, `/api/qr`, `/api/admin`, `/api/admin/backups`, `/api/audit`, and `/api/{lc,op,zc}`.
+- Numbers use `YYYY-NNN` / `YYYY-ZC-NNN`; older formats (`26-001`, `2026--ZC-43`) are still accepted and matched by search and import.
 
 ### Tests and checks
 
@@ -204,8 +228,18 @@ The test runner starts its own server on a random port with a temporary database
 - automatic QR assignment at first save, a stable image after renumbering, QR access for every record role, draft verification, and derived-complete plus sticky-complete for every module;
 - field-level merge for independent edits, same-field conflicts and ZC area rows;
 - required version, draft exclusion from collections/dashboard/export/verify, export/import roles;
+- Excel import for Encoder, Monitoring and ZA (Admin `403`), wrong-sheet server blocking, unmapped column guards, and non-ZA field redaction;
+- row-level review, downloadable problem-rows Excel sheet, and barangay approval with Levenshtein near-match suggestions;
+- blank-cell non-blocking heads-up, column summaries, filter chip, and downloadable blank-rows Excel sheet with ZA redaction;
+- optional per-row and bulk fill-in for blank details and missing required fields with status re-derivation and anti-tampering guards;
+- import batch tracking, batch undo (soft-deleting unedited records while keeping edited ones), and transactional failure rollback;
+- legacy QR adaptation and `/q/:code` LAN-restricted redirect resolver;
 - forced password change after an Admin reset and its audit entry;
-- migration of a populated v1 database with a pre-migration backup.
+- migration of a populated v1 database through v6 with a pre-migration backup;
+- multiple OR receipts on LC, ZC and OP, legacy OR summary columns, and report totals;
+- token QR verification, revocation, replacement and the legacy id-based link;
+- certificate PDF rendering, the first-print/reprint rules, print logging and calibration;
+- reports totals/export and the review queue's ZA-only decisions.
 
 For a manual smoke test, use a scratch database:
 
@@ -224,6 +258,8 @@ DB_PATH=./data/scratch.db PORT=8090 node server/index.js
 | “Port already in use” | Change `PORT` in `.env`, or stop the other process |
 | Everyone was signed out | Idle timeout is working; increase `SESSION_IDLE_MINUTES` if 30 minutes is too short |
 | Import says choose an `.xlsx` file | Re-save the workbook with Excel’s *Save As → Excel Workbook (.xlsx)* |
+| Import blocked with “Wrong sheet selected” | The worksheet headers do not match this module (e.g. OP sheet chosen in LC registry). Select the matching sheet or open the correct registry |
+| Import warns “File already imported” | The exact same file was imported earlier. Check the Batch history tab before proceeding to avoid unintentional duplicates |
 | Restore did not take effect | Make sure the server was stopped and `-wal`/`-shm` files were removed before copying |
 
 ---

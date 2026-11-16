@@ -54,6 +54,16 @@ const SHORTCUTS = [
       'Forgotten password? Ask your Administrator to reset it. You will choose a new one at the next sign-in.',
     ],
   },
+  {
+    title: '7. Importing records from Excel',
+    items: [
+      'Open the registry (LC, OP, or ZC) and click “Import .xlsx”. Make sure you are in the intended module before choosing your file.',
+      'Step 1: Choose your .xlsx file and sheet. The system checks headers automatically so you cannot accidentally import the wrong sheet.',
+      'Step 2: Check columns. The system pairs columns automatically and confirms all required fields are mapped.',
+      'Step 3: Review rows. Check Ready, Drafts (records missing fields), Duplicates (skipped automatically), and any Problems (you can download problem rows as an Excel file to correct offline). If new barangays appear, approve them or accept the suggested spelling.',
+      'Step 4: Confirm and import. Records are imported safely in one batch. If an error is noticed later, you can undo the import from the Batch history tab.',
+    ],
+  },
 ]
 
 export default function HelpCheatSheet() {

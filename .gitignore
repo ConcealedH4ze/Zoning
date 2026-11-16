@@ -13,8 +13,14 @@ data/
 
 # Test data & logs
 .test-data/
+.test-import/
+.test-scratch/
 *.log
 *.pid
+
+# Prototype and local workbooks
+Zoning proto/
+*.xlsx
 
 # Environment files
 .env

@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useId, useRef, useState } from 'react'
+import { createContext, forwardRef, useContext, useEffect, useId, useRef, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -84,7 +84,18 @@ export function HelpTip({ text, label = 'About this field' }) {
   )
 }
 
+// A draft marks the fields it still needs; the form supplies that list once.
+const DraftAttentionContext = createContext(null)
+
+const ATTENTION_ALIASES = { barangay_number: 'barangay_id' }
+
+export function DraftAttentionProvider({ fields = [], children }) {
+  return <DraftAttentionContext.Provider value={new Set(fields || [])}>{children}</DraftAttentionContext.Provider>
+}
+
 export function Field({ label, htmlFor, required, hint, help, error, children, className = '' }) {
+  const attentionFields = useContext(DraftAttentionContext)
+  const attention = Boolean(htmlFor && attentionFields?.has(ATTENTION_ALIASES[htmlFor] || htmlFor))
   return (
     <div className={className}>
       {label ? (
@@ -93,6 +104,15 @@ export function Field({ label, htmlFor, required, hint, help, error, children, c
             {label}
             {required ? <span className="req">*</span> : null}
           </label>
+          {attention ? (
+            <span
+              className="field-attention"
+              title="Needs attention before this draft is complete"
+              aria-label="Needs attention"
+            >
+              !
+            </span>
+          ) : null}
           {help ? <HelpTip text={help} label={label} /> : null}
         </div>
       ) : null}

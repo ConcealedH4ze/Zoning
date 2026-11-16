@@ -14,6 +14,23 @@ export function recordAudit({ entityType, entityId, action, field = null, oldVal
   ).run(entityType, entityId, action, field, serialize(oldValue), serialize(newValue), userId ?? null, nowIso())
 }
 
+/**
+ * Audit helper for system-level administrative entities:
+ * administrations, signatory terms, templates, printer profiles, numbering schemes, and year closures.
+ * Actions: 'create', 'change', 'activate', 'retire', 'close', 'reopen'.
+ */
+export function recordSystemAction({ entityType, entityId, action, oldValue = null, newValue = null, userId, notes = null }) {
+  recordAudit({
+    entityType,
+    entityId,
+    action,
+    field: notes || null,
+    oldValue,
+    newValue,
+    userId,
+  })
+}
+
 export function recordChanges({ entityType, entityId, changes, userId }) {
   for (const change of changes) {
     recordAudit({

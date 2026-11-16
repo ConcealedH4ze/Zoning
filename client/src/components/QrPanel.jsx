@@ -1,11 +1,16 @@
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Copy, Download, Printer } from 'lucide-react'
+import { Copy, Download, Link2, Printer, RotateCw, ShieldOff } from 'lucide-react'
+import { api } from '../lib/api.js'
 import { Badge, SectionCard } from './ui.jsx'
 import { useToast } from '../lib/toast.jsx'
 import { downloadQrImage } from '../lib/qr.js'
 
-export default function QrPanel({ qr, docNo, moduleKey, recordId, draft = false }) {
+export default function QrPanel({ qr, docNo, moduleKey, recordId, draft = false, canRevoke = false, onChanged }) {
   const toast = useToast()
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState('')
+  const [confirming, setConfirming] = useState('')
 
   const download = () => {
     if (!qr?.dataUrl) return
@@ -32,43 +37,55 @@ export default function QrPanel({ qr, docNo, moduleKey, recordId, draft = false 
     }
   }
 
-  if (draft) {
-    return (
-      <SectionCard
-        title="QR code"
-        description="Draft locator. This code does not make the record valid."
-        actions={<Badge tone="warn">Scans as Not valid yet</Badge>}
-      >
-        <div className="flex justify-center rounded-lg border border-[var(--warn-border)] bg-white p-3">
-          {qr?.dataUrl ? (
-            <img src={qr.dataUrl} alt="Draft QR code" className="h-[188px] w-[188px]" />
-          ) : (
-            <div className="skeleton h-[188px] w-[188px]" />
-          )}
-        </div>
-        <p className="mt-3 rounded-md bg-[var(--warn-soft)] px-2.5 py-2 text-center text-[12px] leading-relaxed text-[var(--warn)]">
-          This QR does not indicate an approved or valid document.
-        </p>
-        <div className="mt-3 grid grid-cols-2 gap-2">
-          <button type="button" className="btn btn-secondary btn-sm" onClick={download} disabled={!qr?.dataUrl}>
-            <Download size={13} /> PNG
-          </button>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={copy} disabled={!qr?.content}>
-            <Copy size={13} /> Copy
-          </button>
-          <Link to={`/print/${moduleKey}/${recordId}`} className="btn btn-secondary btn-sm col-span-2">
-            <Printer size={13} /> Print draft label
-          </Link>
-        </div>
-      </SectionCard>
-    )
+  const revoke = async () => {
+    setBusy('revoke')
+    try {
+      await api.post(`/qr/${moduleKey}/${recordId}/revoke`, { reason })
+      toast('The QR code is withdrawn. Scanning it now shows a withdrawn notice.', 'success')
+      setReason('')
+      setConfirming('')
+      onChanged?.()
+    } catch (error) {
+      toast(error.message, 'error')
+    } finally {
+      setBusy('')
+    }
   }
+
+  const replace = async () => {
+    setBusy('replace')
+    try {
+      await api.post(`/qr/${moduleKey}/${recordId}/replace`, { reason: reason || 'Reissued a new QR code.' })
+      toast('A new QR code was issued. The old one now reports that it was replaced.', 'success')
+      setReason('')
+      setConfirming('')
+      onChanged?.()
+    } catch (error) {
+      toast(error.message, 'error')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const statusBadge = draft ? (
+    <Badge tone="warn">Scans as Not valid yet</Badge>
+  ) : qr?.status === 'revoked' ? (
+    <Badge tone="danger">Withdrawn</Badge>
+  ) : qr?.status === 'superseded' ? (
+    <Badge tone="warn">Replaced</Badge>
+  ) : (
+    <Badge tone="granted">Live</Badge>
+  )
 
   return (
     <SectionCard
       title="QR code"
-      description="Scan to open the staff verification page."
-      actions={<Badge tone="granted">Live</Badge>}
+      description={
+        draft
+          ? 'Draft locator. This code does not make the record valid.'
+          : 'Scan to open the public verification page.'
+      }
+      actions={statusBadge}
     >
       <div className="flex justify-center rounded-lg border border-[var(--border)] bg-white p-3">
         {qr?.dataUrl ? (
@@ -78,8 +95,17 @@ export default function QrPanel({ qr, docNo, moduleKey, recordId, draft = false 
         )}
       </div>
       <p className="mt-3 break-words text-center text-[11.5px] leading-relaxed text-[var(--ink-3)]">
-        {qr?.content ? 'Contains the verification link and a plain-text summary for scans outside the network.' : 'Generating…'}
+        {qr?.content
+          ? 'Contains the verification link and a plain-text summary for scans outside the network.'
+          : 'Generating…'}
       </p>
+
+      {draft ? (
+        <p className="mt-3 rounded-md bg-[var(--warn-soft)] px-2.5 py-2 text-center text-[12px] leading-relaxed text-[var(--warn)]">
+          This QR does not indicate an approved or valid document.
+        </p>
+      ) : null}
+
       <div className="mt-3 grid grid-cols-2 gap-2">
         <button type="button" className="btn btn-secondary btn-sm" onClick={download} disabled={!qr?.dataUrl}>
           <Download size={13} /> PNG
@@ -87,10 +113,58 @@ export default function QrPanel({ qr, docNo, moduleKey, recordId, draft = false 
         <button type="button" className="btn btn-secondary btn-sm" onClick={copy} disabled={!qr?.content}>
           <Copy size={13} /> Copy
         </button>
-        <Link to={`/print/${moduleKey}/${recordId}`} className="btn btn-secondary btn-sm col-span-2">
+        <Link to={`/print/${moduleKey}/${recordId}`} className="btn btn-secondary btn-sm">
           <Printer size={13} /> Print label
         </Link>
+        {qr?.token ? (
+          <a href={`/v/${qr.token}`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+            <Link2 size={13} /> Open link
+          </a>
+        ) : null}
       </div>
+
+      {canRevoke && !draft ? (
+        <div className="mt-4 border-t border-[var(--border)] pt-3">
+          <p className="text-[12px] font-medium text-[var(--ink-2)]">Reissue or withdraw</p>
+          <p className="mt-0.5 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+            Withdrawing keeps the record and its history; the printed code simply stops verifying. Reissuing creates a new
+            code and marks this one replaced.
+          </p>
+          {confirming ? (
+            <div className="mt-2 space-y-2">
+              <input
+                className="input h-9 text-[12.5px]"
+                value={reason}
+                onChange={(event) => setReason(event.target.value)}
+                placeholder={`Reason to ${confirming === 'revoke' ? 'withdraw' : 'reissue'}`}
+              />
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className={`btn ${confirming === 'revoke' ? 'btn-danger' : 'btn-primary'} btn-sm flex-1`}
+                  onClick={confirming === 'revoke' ? revoke : replace}
+                  disabled={busy !== '' || (confirming === 'revoke' && reason.trim().length < 3)}
+                >
+                  {confirming === 'revoke' ? <ShieldOff size={13} /> : <RotateCw size={13} />}
+                  {busy ? 'Working…' : confirming === 'revoke' ? 'Withdraw code' : 'Issue new code'}
+                </button>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setConfirming('')} disabled={busy !== ''}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="mt-2 flex gap-2">
+              <button type="button" className="btn btn-secondary btn-sm flex-1" onClick={() => setConfirming('replace')}>
+                <RotateCw size={13} /> Reissue
+              </button>
+              <button type="button" className="btn btn-secondary btn-sm flex-1" onClick={() => setConfirming('revoke')}>
+                <ShieldOff size={13} /> Withdraw
+              </button>
+            </div>
+          )}
+        </div>
+      ) : null}
     </SectionCard>
   )
 }

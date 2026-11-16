@@ -16,8 +16,12 @@ db.exec(`
 runMigrations(db)
 seedLookups(db, nowIso())
 
+let inTransaction = false
+
 /** Run a function inside a write transaction. */
 export function tx(fn) {
+  if (inTransaction) return fn()
+  inTransaction = true
   db.exec('BEGIN IMMEDIATE')
   try {
     const result = fn()
@@ -30,6 +34,8 @@ export function tx(fn) {
       /* connection already rolled back */
     }
     throw error
+  } finally {
+    inTransaction = false
   }
 }
 
