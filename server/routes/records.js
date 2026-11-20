@@ -10,6 +10,8 @@ import { requireAuth, requireRecordAccess, requireRole } from '../auth.js'
 import { HttpError, parseId, wrap } from '../util.js'
 import {
   MODULES,
+  approveRecord,
+  approveClearance,
   activityFor,
   createRecord,
   deleteRecord,
@@ -348,6 +350,26 @@ export function recordRoutes(key) {
       res.status(201).json(result)
     }),
   )
+
+  router.post(
+    '/:id/approval',
+    requireRole('za'),
+    wrap(async (req, res) => {
+      const id = parseId(req.params.id)
+      res.json(approveRecord(key, id, req.body || {}, req.user))
+    }),
+  )
+
+  if (key === 'lc') {
+    router.post(
+      '/:id/clearance-approval',
+      requireRole('za'),
+      wrap(async (req, res) => {
+        const id = parseId(req.params.id)
+        res.json(approveClearance(id, req.body || {}, req.user))
+      }),
+    )
+  }
 
   router.put(
     '/:id',

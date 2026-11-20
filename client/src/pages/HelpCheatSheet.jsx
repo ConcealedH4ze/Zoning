@@ -32,8 +32,8 @@ const SHORTCUTS = [
     title: '4. What the words mean',
     items: [
       '“Not finished yet” — a draft. Anyone on the records team can add to it.',
-      '“Sent to Zoning Administrator” — the encoder’s work is complete; the ZA records the decision next.',
-      '“Complete” — the ZA has finished the record.',
+      '“Sent to Zoning Administrator” — the encoder’s work is complete; the ZA reviews it next.',
+      '“Complete” — all required record fields are filled. Every form has a separate ZA approval; LC decision and clearance approval are independent.',
       '“3 things still to fill in” — the number of * fields that are still empty.',
     ],
   },

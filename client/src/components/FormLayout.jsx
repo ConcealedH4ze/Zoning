@@ -2,7 +2,19 @@ import { Link } from 'react-router-dom'
 import { ArrowLeft } from 'lucide-react'
 import { SectionCard } from './ui.jsx'
 
-export default function FormLayout({ backTo, backLabel, eyebrow, title, subtitle, meta, children, footer, onSubmit, embedded = false }) {
+export default function FormLayout({
+  backTo,
+  backLabel,
+  eyebrow,
+  title,
+  subtitle,
+  meta,
+  children,
+  footer,
+  onSubmit,
+  embedded = false,
+  disabled = false,
+}) {
   return (
     <form onSubmit={onSubmit} className={embedded ? undefined : 'page-in'} noValidate>
       <div className="mx-auto max-w-3xl">
@@ -26,7 +38,11 @@ export default function FormLayout({ backTo, backLabel, eyebrow, title, subtitle
           </>
         )}
         {meta ? <div className={embedded ? 'mb-4' : 'mt-4'}>{meta}</div> : null}
-        <div className="mt-6 space-y-4">{children}</div>
+        <div className="mt-6">
+          <fieldset disabled={disabled} className="m-0 min-w-0 space-y-4 border-0 p-0">
+            {children}
+          </fieldset>
+        </div>
         {footer ? (
           <div className="card mt-6 flex flex-wrap items-center justify-between gap-3 px-4 py-3">
             {footer}

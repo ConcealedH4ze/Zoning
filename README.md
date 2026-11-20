@@ -15,6 +15,7 @@ Built for a single office PC or small server on the LGU Laoag local network. No 
 | Forms | Single-column grouped forms, autofocus, Tab/Enter flow, field-level merge, presence banner, sticky status/autosave bar (no Save, Submit or Mark complete buttons), 44px touch targets |
 | Roles | **Administrator**, **IT Administrator**, **Encoder**, **Monitoring**, **Zoning Administrator (ZA)**. New users choose their own role at registration; an Administrator or IT Administrator can change it later. Several users can hold the ZA role |
 | ZA fields | LC **Decision**, LC/ZC **Remarks** and OP **ZA Comment** are **enforced on the server**. For Encoders and Monitoring the fields do not exist: they are not shown, not returned by the API, not searchable, not filterable and not exported. Every ZA change is audited with old value, new value, user and timestamp |
+| Record approval | The ZA can separately approve each LC, OP and ZC, recording the approver and date. LC approval does not change its Granted/Denied Decision. After approval, Encoders and Monitoring cannot edit the record; the ZA can still make audited corrections |
 | Accounts | Registration with Admin approval, approve/disable/reset password, forced password change after a reset, self-service password change, idle session timeout |
 | Document numbers | Free-form, unique per module, case-insensitive with trimmed spaces, with a link to the conflicting record and a last-used hint |
 | Concurrency | Required version numbers plus field-level merge; two people editing different fields both succeed, while the same field prompts a keep-mine/keep-theirs conflict |
@@ -100,13 +101,13 @@ No barangays are pre-loaded. The first LC or ZC that needs a barangay adds it in
 
 | Role | Can do |
 | --- | --- |
-| Encoder | Create and edit drafts and records. Import records from Excel into each module; discard their own drafts and undo their own imports. A record becomes **Submitted** to ZA automatically once its required fields are valid. Never sees or edits ZA fields. Cannot export |
+| Encoder | Create and edit drafts and unapproved records. Import records from Excel into each module; discard their own drafts and undo their own imports. A record becomes **Submitted** to ZA automatically once its required fields are valid. Never sees or edits ZA fields. Cannot export |
 | Monitoring | Everything an Encoder can, plus the dashboard, `.xlsx`/CSV export (without the ZA columns) and Excel import. Never sees or edits ZA fields |
-| Zoning Administrator | Everything a records user can, plus the LC Decision, LC/ZC Remarks, OP ZA Comment, the Awaiting decision filter, QR history, Excel import, undo any import batch, delete any record, and the zoning classifications list in Settings |
+| Zoning Administrator | Everything a records user can, plus the LC Decision, separate approval for every LC/OP/ZC, LC/ZC Remarks, OP ZA Comment, the Awaiting decision filter, QR history, Excel import, undo any import batch, delete any record, and the zoning classifications list in Settings |
 | Administrator | Approve users, change roles, reset passwords, backups, classifications. **No access to zoning records, drafts, exports, imports, the record dashboard or barangays** |
 | IT Administrator | Approve and disable accounts, reset passwords, change roles (including granting Administrator), the system audit log and database backups, but **not** the zoning classifications in Settings. **No access to zoning records, drafts, exports, imports, the record dashboard or barangays** |
 
-Encoder, Monitoring and the Zoning Administrator can import records from Excel. Only the ZA can delete completed records and undo someone else's import batch (users can undo their own batches). Every record role can view QR codes and print labels. QR codes are assigned automatically; there is no button to generate one. Only Monitoring and the ZA can export, and Monitoring's export omits every ZA column. Admin manages the system but is deliberately excluded from record endpoints, so IT cannot browse zoning data through the app. The server enforces this, not just the sidebar.
+Encoder, Monitoring and the Zoning Administrator can import records from Excel. After ZA approval, any LC, OP or ZC is read-only to Encoders and Monitoring; only the ZA can make further edits. Only the ZA can delete completed records and undo someone else's import batch (users can undo their own batches). Every record role can view QR codes and print labels. QR codes are assigned automatically; there is no button to generate one. Only Monitoring and the ZA can export, and Monitoring's export omits every ZA column. Admin manages the system but is deliberately excluded from record endpoints, so IT cannot browse zoning data through the app. The server enforces this, not just the sidebar.
 
 ### Drafts and completion
 
@@ -115,9 +116,9 @@ Encoder, Monitoring and the Zoning Administrator can import records from Excel. 
 - **Status is automatic.** A record becomes `complete` as soon as every required field is valid. The user never chooses it, and there are **no Save draft, Submit or Mark complete buttons** in the form footer. The footer shows the status chip, the save indicator and Back/Close only.
 - When the last required field is saved the status changes in the same response, with one quiet toast: “All required fields filled. Submitted to ZA.” (ZA sees “Record complete.”). The registry tab and status chip say **Submitted** for Encoder and Monitoring and **Complete** for ZA.
 - **Complete records are sticky.** Once complete, a record never silently reverts to draft. If an edit would blank a required field, the server refuses it with `required_field_empty`, the typed value stays in the form with an inline “Required” message, and the record keeps its saved value and status. There is no Reopen action.
-- LC completion does **not** require a decision: ZA records it after submission. An LC completes without one, but `/verify` keeps showing **Not valid yet** until ZA records the decision. Once a decision is set, the same QR shows **Valid document**.
+- LC completion does **not** require a decision or clearance approval. The ZA records the Granted/Denied Decision separately from the LC **Approve clearance** action. The ZA can also approve OPs and ZCs. Each approval records its own date and approver and locks the record for Encoders and Monitoring; LC approval does not change its Decision.
 - ZA forms have a light protected-editing guard: a non-ZA field that already had a saved value is view-only until ZA confirms **Edit** in a small popover. The confirmation can be set to **Don’t remind me this session** (kept in the browser tab, cleared at logout or after 30 idle minutes). Empty fields and anything typed in the current visit stay editable; ZA-only fields are never locked.
-- Completed records can still be edited, with audit entries, and those edits autosave through the same field-level merge and conflict flow as drafts.
+- Completed records can still be edited, with audit entries, and those edits autosave through the same field-level merge and conflict flow as drafts. Once an LC, OP or ZC is approved, only the ZA can edit it.
 - Collections, dashboard counts and default exports use complete records only. Export has an **Include drafts** option, which adds a Status column.
 - A stale save returns a field-level conflict. **Keep theirs** reloads the server version; **Keep mine** keeps your values in the form so you can save deliberately.
 
@@ -174,7 +175,7 @@ The interface is written for staff who are more at home with paper and Excel tha
 - **Text size** — A / A+ / A++ at the bottom of the left menu enlarges the whole interface, and the choice is remembered for that account on that computer. A high-contrast switch sits beside it.
 - **Done button** — the primary button in the form footer saves anything still waiting and closes the form with “Everything is saved.” Autosave is unchanged; Done only gives the end-of-form confirmation people expect.
 - **Saved indicator** — the footer says “All changes saved at 10:42 AM” in plain words, and changes to a red “Not saved” message when the server cannot be reached.
-- **Status words** — “Not finished yet” is a draft, “Sent to ZA” means the encoder's work is done and the Zoning Administrator records the decision next, and “Complete” means the ZA has finished it. The yellow banner lists “3 things still to fill in” and each item jumps to its field.
+- **Status words** — “Not finished yet” is a draft, “Sent to ZA” means the encoder's work is done and the ZA reviews it next, and “Complete” means all required fields are filled. Each form has a separate ZA approval; LC Decision and clearance approval are independent. The yellow banner lists “3 things still to fill in” and each item jumps to its field.
 - **Required after completion** — blanking a needed field on a complete record explains that the field cannot be emptied because the record is already finished, instead of only saying “Required”.
 - **Barangay safety** — a new number/name pair is added only after “Yes, add it”, with a “Did you mean …?” suggestion when the name is close to an existing barangay.
 - **Session warning** — the last two idle minutes show “You'll be signed out in 1 minute 43 seconds” with a **Stay signed in** button.
@@ -223,6 +224,7 @@ The test runner starts its own server on a random port with a temporary database
 - a non-ZA full PUT that omits the ZA fields, leaving the stored Decision and Remarks intact;
 - QR access for every record role (Admin `403`), Decision filter/sort, export columns, and dashboard Granted/Denied plus `awaitingDecision`;
 - LC completion without a decision, and `/verify` reporting **Not valid yet** until ZA sets one;
+- separate ZA approval for LC, OP and ZC with approval date and approver, server-enforced editor locks, and ZA edits after approval;
 - inline barangay create/reuse/rename, Admin exclusion, audit rows, and import auto-creation with preview counts;
 - draft save, missing-field reporting, completion, duplicate numbers and blank-number drafts;
 - automatic QR assignment at first save, a stable image after renumbering, QR access for every record role, draft verification, and derived-complete plus sticky-complete for every module;

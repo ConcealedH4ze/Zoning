@@ -46,6 +46,12 @@ export const ZA_ONLY_FIELDS = {
   zc: ['remarks', 'legacy_issued', 'legacy_issued_by', 'legacy_issued_at'],
 }
 
+const APPROVAL_COLUMNS = {
+  lc: { at: 'clearance_approved_at', by: 'clearance_approved_by', name: 'clearance_approved_by_name' },
+  op: { at: 'approved_at', by: 'approved_by', name: 'approval_by_name' },
+  zc: { at: 'approved_at', by: 'approved_by', name: 'approval_by_name' },
+}
+
 const ZA_FIELD_LABELS = {
   decision: 'Decision',
   remarks: 'Remarks',
@@ -111,9 +117,10 @@ export const MODULES = {
     fromSql: `FROM locational_clearances r
       LEFT JOIN barangays b ON b.id = r.barangay_id
       LEFT JOIN classifications c ON c.id = r.classification_id
+      LEFT JOIN users clearance_au ON clearance_au.id = r.clearance_approved_by
       ${auditJoins}`,
     selectSql: `SELECT r.*, b.number AS brgy_no, b.name AS brgy_name, c.name AS classification_name,
-      ${auditSelect}`,
+      clearance_au.name AS clearance_approved_by_name, ${auditSelect}`,
     searchColumns: ['r.doc_no', 'r.owner_name', 'r.lot_no', 'r.project_type', 'r.or_no', 'b.name', 'b.number'],
     filterColumns: {
       classification_id: 'r.classification_id',
@@ -222,8 +229,9 @@ export const MODULES = {
     ],
     fromSql: `FROM occupancy_permits r
       LEFT JOIN locational_clearances lc ON lc.id = r.lc_id
+      LEFT JOIN users approval_au ON approval_au.id = r.approved_by
       ${auditJoins}`,
-    selectSql: `SELECT r.*, lc.doc_no AS linked_lc_doc_no, ${auditSelect}`,
+    selectSql: `SELECT r.*, lc.doc_no AS linked_lc_doc_no, approval_au.name AS approval_by_name, ${auditSelect}`,
     searchColumns: ['r.doc_no', 'r.owner_name', 'r.lc_no', 'r.or_no'],
     filterColumns: {
       import_batch_id: 'r.import_batch_id',
@@ -358,9 +366,10 @@ export const MODULES = {
     fromSql: `FROM zoning_certificates r
       LEFT JOIN barangays b ON b.id = r.barangay_id
       LEFT JOIN classifications c ON c.id = r.existing_classification_id
+      LEFT JOIN users approval_au ON approval_au.id = r.approved_by
       ${auditJoins}`,
     selectSql: `SELECT r.*, b.number AS brgy_no, b.name AS brgy_name, c.name AS classification_name,
-      ${auditSelect}`,
+      approval_au.name AS approval_by_name, ${auditSelect}`,
     searchColumns: ['r.doc_no', 'r.registered_owner', 'r.lot_no', 'r.oct_tct_td_no', 'r.or_no', 'b.name', 'b.number'],
     filterColumns: {
       classification_id: 'r.existing_classification_id',
@@ -535,11 +544,15 @@ function parseStoredRecord(key, existing, prepared) {
 }
 
 function serialize(mod, row) {
+  const approval = APPROVAL_COLUMNS[mod.key]
   const record = {
     ...row,
     version: Number(row.version),
     status: rowStatus(row),
     location: barangayLabel(row),
+    approved_at: row[approval.at] || null,
+    approved_by: row[approval.by] ?? null,
+    approved_by_name: row[approval.name] || null,
   }
   // The old QR preference is retired: the column stays in the database but is
   // no longer part of the API for any role.
@@ -569,6 +582,15 @@ function assertVersion(input, current, existing) {
         updatedAt: existing.updated_at,
       },
     )
+  }
+}
+
+function assertClearanceEditable(key, existing, user) {
+  const approval = APPROVAL_COLUMNS[key]
+  if (approval && existing[approval.at] && !isZa(user)) {
+    throw new HttpError(423, `This ${MODULES[key].label.toLowerCase()} is approved. Only the Zoning Administrator can edit it.`, {
+      code: key === 'lc' ? 'clearance_approved' : 'record_approved',
+    })
   }
 }
 
@@ -963,6 +985,7 @@ export function updateRecord(key, id, input, user) {
   const mod = MODULES[key]
   const existing = getRecord(key, id)
   if (!existing) throw new HttpError(404, `${mod.label} not found.`)
+  assertClearanceEditable(key, existing, user)
   requireVersion(input)
   // A non-ZA full PUT never receives the ZA-only keys. Absent keys keep the
   // stored values instead of clearing them.
@@ -1033,6 +1056,7 @@ export function mergeRecord(key, id, input, user) {
   const mod = MODULES[key]
   const existing = getRecord(key, id)
   if (!existing) throw new HttpError(404, `${mod.label} not found.`)
+  assertClearanceEditable(key, existing, user)
   requireVersion(input)
   const changes = input.changes && typeof input.changes === 'object' ? input.changes : {}
   // Check before the conflict loop so another role can never see a current
@@ -1153,6 +1177,50 @@ export function mergeRecord(key, id, input, user) {
     user,
   )
 }
+
+export function approveRecord(key, id, input, user) {
+  if (!isZa(user)) throw new HttpError(403, 'Only the Zoning Administrator can approve records.')
+  const mod = MODULES[key]
+  const approval = APPROVAL_COLUMNS[key]
+  const existing = getRecord(key, id)
+  if (!existing) throw new HttpError(404, `${mod.label} not found.`)
+  if (existing[approval.at]) return { record: existing }
+  if (existing.status !== 'complete') {
+    throw new HttpError(422, `Complete the ${mod.label} before approving it.`, {
+      code: key === 'lc' ? 'clearance_incomplete' : 'record_incomplete',
+    })
+  }
+  requireVersion(input)
+
+  tx(() => {
+    const current = db
+      .prepare(`SELECT version, ${approval.at} AS approved_at FROM ${mod.table} WHERE id = ? AND deleted_at IS NULL`)
+      .get(id)
+    if (!current) throw new HttpError(404, `${mod.label} not found.`)
+    assertVersion(input, current, existing)
+    if (current.approved_at) return
+
+    const now = nowIso()
+    db.prepare(
+      `UPDATE ${mod.table}
+          SET ${approval.at} = ?, ${approval.by} = ?, version = version + 1,
+              updated_by = ?, updated_at = ?
+        WHERE id = ? AND deleted_at IS NULL`,
+    ).run(now, user.id, user.id, now, id)
+    recordAudit({
+      entityType: key,
+      entityId: id,
+      action: key === 'lc' ? 'approve_clearance' : 'approve_record',
+      field: 'approval',
+      newValue: now,
+      userId: user.id,
+    })
+  })
+
+  return { record: getRecord(key, id) }
+}
+
+export const approveClearance = (id, input, user) => approveRecord('lc', id, input, user)
 
 export function deleteRecord(key, id, user) {
   const mod = MODULES[key]

@@ -144,7 +144,7 @@ export function DraftBanner({ record, config, editors = [], notice, onReload, di
           <strong>{canViewZa ? 'Complete' : 'Sent to Zoning Administrator'}</strong>
           {record.completed_by_name ? ` by ${record.completed_by_name}` : ''}
           {record.completed_at ? ` on ${formatDateTime(record.completed_at)}` : ''}.
-          {canViewZa ? '' : ' The Zoning Administrator records the decision next.'}
+          {canViewZa ? '' : ' The Zoning Administrator reviews the submission next.'}
         </p>
       ) : null}
 

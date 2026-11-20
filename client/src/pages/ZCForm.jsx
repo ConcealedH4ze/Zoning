@@ -119,10 +119,12 @@ export default function ZCForm({ embedded = false, onClose }) {
   const toast = useToast()
   const { permissions } = useAuth()
   const canViewZa = Boolean(permissions?.canViewZaFields)
+  const canEditZa = Boolean(permissions?.canEditZaFields)
 
   const [recordId, setRecordId] = useState(id || null)
   const [form, setForm] = useState(emptyForm)
   const [source, setSource] = useState(null)
+  const approvalLocked = Boolean(source?.approved_at && !canEditZa)
   const [lookups, setLookups] = useState({ barangays: [], classifications: [] })
   const [lastDocNo, setLastDocNo] = useState(null)
   const [loading, setLoading] = useState(Boolean(id || duplicateId))
@@ -300,7 +302,7 @@ export default function ZCForm({ embedded = false, onClose }) {
     recordId,
     source,
     payload,
-    enabled: Boolean(autosaveEnabled) && !barangayDirty,
+    enabled: Boolean(autosaveEnabled) && !barangayDirty && !approvalLocked,
     identityFields: ['doc_no', 'registered_owner'],
     onSource: handleSource,
     onCreated: (record) => {
@@ -372,6 +374,10 @@ export default function ZCForm({ embedded = false, onClose }) {
 
   // A finishing step that saves pending changes before it closes the form.
   const done = async () => {
+    if (approvalLocked) {
+      toast('This certificate is approved. Only the Zoning Administrator can edit it.', 'error')
+      return
+    }
     if (barangayDirty && barangayRef.current) {
       const resolved = await barangayRef.current.resolve({ quiet: false })
       if (!resolved?.ok) {
@@ -437,6 +443,7 @@ export default function ZCForm({ embedded = false, onClose }) {
       <DraftAttentionProvider fields={source?.missing_fields || []}>
       <FormLayout
         embedded={embedded}
+        disabled={approvalLocked}
         backTo={recordId ? `/zc/${recordId}` : '/zc'}
         backLabel={recordId ? source?.doc_no || 'Untitled draft' : 'Zoning Certificates'}
         eyebrow="Zoning Certificate"
@@ -473,7 +480,7 @@ export default function ZCForm({ embedded = false, onClose }) {
                 status={source?.status || 'draft'}
                 label={isComplete ? (canViewZa ? 'Complete' : 'Sent to ZA') : 'Not finished yet'}
               />
-              <AutosaveStatus state={autosave} disabled={!autosaveEnabled || barangayDirty} />
+              <AutosaveStatus state={autosave} disabled={!autosaveEnabled || barangayDirty || approvalLocked} />
             </div>
             <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
               <Button
@@ -482,7 +489,7 @@ export default function ZCForm({ embedded = false, onClose }) {
               >
                 Close
               </Button>
-              <Button variant="primary" onClick={done}>
+              <Button variant="primary" onClick={done} disabled={approvalLocked}>
                 Done
               </Button>
             </div>

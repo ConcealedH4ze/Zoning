@@ -395,9 +395,13 @@ test('Barangays are created, reused, renamed and audited inline', async () => {
   assert.equal(nameConflict.body.code, 'barangay_conflict')
   assert.equal(nameConflict.body.existing.number, '77')
 
-  const invalid = await encoder.post('/api/barangays', { number: '12-A', name: 'Bad Number' })
+  const lettered = await encoder.post('/api/barangays', { number: '51-a', name: 'Nangalisan' })
+  assert.equal(lettered.status, 201, lettered.text)
+  assert.equal(lettered.body.barangay.number, '51-A')
+
+  const invalid = await encoder.post('/api/barangays', { number: '12!', name: 'Bad Number' })
   assert.equal(invalid.status, 422, invalid.text)
-  assert.equal(invalid.body.fieldErrors.number, 'Use a whole number from 1 to 999.')
+  assert.equal(invalid.body.fieldErrors.number, 'Enter a barangay number or code, such as 51, 51-A or 51B.')
 
   const renamed = await encoder.put(`/api/barangays/${id}`, { number: '77', name: 'San Jose Proper' })
   assert.equal(renamed.status, 200, renamed.text)
@@ -934,6 +938,8 @@ test('An LC completes without a decision and verification waits for ZA', async (
   })
   assert.equal(decided.status, 200, decided.text)
   assert.equal(decided.body.record.decision, 'Granted')
+  assert.ok(decided.body.record.decision_at, 'The approval date should be recorded with the decision.')
+  assert.match(decided.body.record.decision_at, /^\d{4}-\d{2}-\d{2}T/)
 
   const zaQr = await za.get(`/api/lc/${completed.id}/qr`)
   assert.equal(zaQr.body.content, `${baseUrl}/v/${zaQr.body.token}`)
@@ -955,6 +961,129 @@ test('An LC completes without a decision and verification waits for ZA', async (
   assert.equal(stillValid.status, 200, stillValid.text)
   assert.equal(stillValid.body.valid, true)
   assert.equal(stillValid.body.status, 'Granted')
+})
+
+test('Clearance approval is separate from the decision and locks record staff edits', async () => {
+  const draft = await encoder.post('/api/lc', { doc_no: 'LC-CLEARANCE-APPROVAL-DRAFT' })
+  assert.equal(draft.status, 201, draft.text)
+  const prematureApproval = await za.post(`/api/lc/${draft.body.record.id}/clearance-approval`, {
+    version: draft.body.record.version,
+  })
+  assert.equal(prematureApproval.status, 422, prematureApproval.text)
+  assert.equal(prematureApproval.body.code, 'clearance_incomplete')
+
+  const created = await encoder.post('/api/lc', lcComplete({ doc_no: 'LC-CLEARANCE-APPROVAL-0001' }))
+  assert.equal(created.status, 201, created.text)
+
+  const encoderApproval = await encoder.post(`/api/lc/${created.body.record.id}/clearance-approval`, {
+    version: created.body.record.version,
+  })
+  assert.equal(encoderApproval.status, 403, encoderApproval.text)
+
+  const approved = await za.post(`/api/lc/${created.body.record.id}/clearance-approval`, {
+    version: created.body.record.version,
+  })
+  assert.equal(approved.status, 200, approved.text)
+  assert.ok(approved.body.record.clearance_approved_at)
+  assert.equal(approved.body.record.clearance_approved_by, users.za_test)
+  assert.ok(approved.body.record.clearance_approved_by_name)
+  assert.equal(approved.body.record.decision, null, 'Clearance approval must not set the Granted/Denied decision.')
+  assert.equal(approved.body.record.decision_at, null)
+
+  const editorView = await encoder.get(`/api/lc/${created.body.record.id}`)
+  assert.ok(editorView.body.record.clearance_approved_at)
+
+  const merge = await encoder.patch(`/api/lc/${created.body.record.id}/merge`, {
+    version: approved.body.record.version,
+    changes: { owner_name: { from: approved.body.record.owner_name, to: 'Changed Owner' } },
+  })
+  assert.equal(merge.status, 423, merge.text)
+  assert.equal(merge.body.code, 'clearance_approved')
+
+  const fullUpdate = await encoder.put(`/api/lc/${created.body.record.id}`, {
+    ...lcComplete({ doc_no: 'LC-CLEARANCE-APPROVAL-0001' }),
+    version: approved.body.record.version,
+  })
+  assert.equal(fullUpdate.status, 423, fullUpdate.text)
+
+  const zaEdit = await za.patch(`/api/lc/${created.body.record.id}/merge`, {
+    version: approved.body.record.version,
+    changes: { remarks: { from: null, to: 'Post-approval ZA correction' } },
+  })
+  assert.equal(zaEdit.status, 200, zaEdit.text)
+  assert.ok(zaEdit.body.record.clearance_approved_at, 'ZA edits must not remove the approval.')
+  assert.equal(zaEdit.body.record.remarks, 'Post-approval ZA correction')
+})
+
+test('Occupancy permits and zoning certificates use the same ZA approval lock', async () => {
+  const cases = [
+    {
+      key: 'op',
+      payload: {
+        doc_no: 'OP-APPROVAL-0001',
+        date_issued: '2026-04-01',
+        owner_name: 'Approval Permit Owner',
+        manual_override: true,
+        lc_no: 'LC-LEGACY-APPROVAL',
+      },
+      editableField: 'za_comment',
+      editableValue: 'Post-approval ZA correction',
+    },
+    {
+      key: 'zc',
+      payload: {
+        doc_no: 'ZC-APPROVAL-0001',
+        registered_owner: 'Approval Certificate Owner',
+        total_area: '50.00',
+        barangay_id: barangayId,
+        date_issued: '2026-04-01',
+      },
+      editableField: 'remarks',
+      editableValue: 'Post-approval ZA correction',
+    },
+  ]
+
+  for (const { key, payload, editableField, editableValue } of cases) {
+    const created = await encoder.post(`/api/${key}`, payload)
+    assert.equal(created.status, 201, created.text)
+    assert.equal(created.body.record.status, 'complete')
+
+    const nonZaApproval = await encoder.post(`/api/${key}/${created.body.record.id}/approval`, {
+      version: created.body.record.version,
+    })
+    assert.equal(nonZaApproval.status, 403, nonZaApproval.text)
+
+    const approved = await za.post(`/api/${key}/${created.body.record.id}/approval`, {
+      version: created.body.record.version,
+    })
+    assert.equal(approved.status, 200, approved.text)
+    assert.ok(approved.body.record.approved_at)
+    assert.equal(approved.body.record.approved_by, users.za_test)
+    assert.ok(approved.body.record.approved_by_name)
+
+    for (const editor of [encoder, monitoring]) {
+      const merge = await editor.patch(`/api/${key}/${created.body.record.id}/merge`, {
+        version: approved.body.record.version,
+        changes: { owner_name: { from: approved.body.record.owner_name, to: 'Changed Owner' } },
+      })
+      assert.equal(merge.status, 423, merge.text)
+      assert.equal(merge.body.code, 'record_approved')
+
+      const fullUpdate = await editor.put(`/api/${key}/${created.body.record.id}`, {
+        ...payload,
+        version: approved.body.record.version,
+      })
+      assert.equal(fullUpdate.status, 423, fullUpdate.text)
+    }
+
+    const zaEdit = await za.patch(`/api/${key}/${created.body.record.id}/merge`, {
+      version: approved.body.record.version,
+      changes: { [editableField]: { from: null, to: editableValue } },
+    })
+    assert.equal(zaEdit.status, 200, zaEdit.text)
+    assert.equal(zaEdit.body.record[editableField], editableValue)
+    assert.ok(zaEdit.body.record.approved_at, 'ZA edits must not remove the approval.')
+  }
 })
 
 test('ZA fields are absent for other roles and a full PUT never wipes them', async () => {

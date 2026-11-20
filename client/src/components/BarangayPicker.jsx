@@ -5,19 +5,25 @@ import { Alert, Button, Input, Spinner } from './ui.jsx'
 import { Modal } from './Modal.jsx'
 import { cx } from '../lib/format.js'
 
-const cleanNumber = (value) => String(value ?? '').trim()
+const cleanNumber = (value) =>
+  String(value ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/[a-z]/g, (letter) => letter.toUpperCase())
 const cleanName = (value) =>
   String(value ?? '')
     .trim()
     .replace(/\s+/g, ' ')
-const validNumber = (value) => /^[1-9]\d{0,2}$/.test(cleanNumber(value))
+const validNumber = (value) => /^[A-Za-z0-9](?:[A-Za-z0-9 ._/-]*[A-Za-z0-9])?$/.test(cleanNumber(value))
 const lower = (value) => cleanName(value).toLowerCase()
 const labelFor = (barangay) => `Brgy. ${barangay.number} \u2013 ${barangay.name}`
 
 const sortBarangays = (list) =>
   [...list].sort((left, right) => {
-    const byNumber = Number(left.number) - Number(right.number)
-    return byNumber || String(left.number).localeCompare(String(right.number))
+    return String(left.number).localeCompare(String(right.number), undefined, {
+      numeric: true,
+      sensitivity: 'base',
+    })
   })
 
 /** Compare names ignoring "Brgy.", punctuation, case and spacing. */
@@ -137,10 +143,10 @@ function ManageBarangaysModal({ open, onClose, barangays, currentId, onSaved }) 
                       <div className="grid gap-2 sm:grid-cols-[90px_minmax(0,1fr)]">
                         <Input
                           className="input-sm"
-                          inputMode="numeric"
                           value={draft.number}
                           onChange={(event) => setDraft((value) => ({ ...value, number: event.target.value }))}
                           aria-label={`Number for ${labelFor(barangay)}`}
+                          placeholder="51-A"
                         />
                         <Input
                           className="input-sm"
@@ -337,9 +343,9 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
       return { ok: false, message: 'Enter both the barangay number and name.' }
     }
     if (!validNumber(nextNumber)) {
-      setLocalError('Use a whole number from 1 to 999.')
+      setLocalError('Enter a barangay number or code, such as 51, 51-A or 51B.')
       notifyDirty(true)
-      return { ok: false, message: 'Use a whole number from 1 to 999.' }
+      return { ok: false, message: 'Enter a barangay number or code, such as 51, 51-A or 51B.' }
     }
     if (nextName.length < 2 || nextName.length > 80) {
       setLocalError('Enter a barangay name of 2–80 characters.')
@@ -473,13 +479,12 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
           </label>
           <Input
             id={`${idPrefix}_number`}
-            inputMode="numeric"
             autoComplete="off"
             value={number}
             invalid={Boolean(message)}
             onChange={(event) => changeNumber(event.target.value)}
             onFocus={() => setSuggest('number')}
-            placeholder="12"
+            placeholder="51-A"
           />
           {suggest === 'number' && numberOptions.length ? (
             <div className="absolute z-20 mt-1 max-h-52 w-full min-w-[220px] overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-1 shadow-[var(--shadow-md)]">

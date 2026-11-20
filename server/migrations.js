@@ -4,7 +4,7 @@ import { config } from './config.js'
 import { snapshotTo, timestampForFile } from './snapshot.js'
 import { createBaseline, tableExists } from './schema.js'
 
-export const LATEST_VERSION = 9
+export const LATEST_VERSION = 12
 
 function queryVersion(db) {
   const row = db.prepare('SELECT COALESCE(MAX(version), 0) AS version FROM schema_version').get()
@@ -480,6 +480,69 @@ const migrateAdaptabilityFoundation = {
   },
 }
 
+const migrateLocationalDecisionDate = {
+  version: 10,
+  name: 'locational clearance decision date',
+  up(db) {
+    addColumnIfMissing(db, 'locational_clearances', 'decision_at', 'TEXT')
+    db.exec(`
+      UPDATE locational_clearances
+         SET decision_at = (
+           SELECT a.created_at
+             FROM audit_log a
+            WHERE a.entity_type = 'lc'
+              AND a.entity_id = locational_clearances.id
+              AND a.field = 'decision'
+              AND a.new_value = locational_clearances.decision
+            ORDER BY a.id DESC
+            LIMIT 1
+         )
+       WHERE decision IS NOT NULL;
+
+      CREATE TRIGGER IF NOT EXISTS lc_decision_date_after_insert
+      AFTER INSERT ON locational_clearances
+      WHEN NEW.decision IS NOT NULL AND NEW.decision_at IS NULL
+      BEGIN
+        UPDATE locational_clearances
+           SET decision_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE id = NEW.id;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS lc_decision_date_after_update
+      AFTER UPDATE OF decision ON locational_clearances
+      WHEN NEW.decision IS NOT OLD.decision
+      BEGIN
+        UPDATE locational_clearances
+           SET decision_at = CASE
+             WHEN NEW.decision IS NULL THEN NULL
+             ELSE strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+           END
+         WHERE id = NEW.id;
+      END;
+    `)
+  },
+}
+
+const migrateLocationalClearanceApproval = {
+  version: 11,
+  name: 'locational clearance approval lock',
+  up(db) {
+    addColumnIfMissing(db, 'locational_clearances', 'clearance_approved_at', 'TEXT')
+    addColumnIfMissing(db, 'locational_clearances', 'clearance_approved_by', 'INTEGER REFERENCES users(id)')
+  },
+}
+
+const migratePermitAndCertificateApproval = {
+  version: 12,
+  name: 'permit and certificate approval lock',
+  up(db) {
+    for (const table of ['occupancy_permits', 'zoning_certificates']) {
+      addColumnIfMissing(db, table, 'approved_at', 'TEXT')
+      addColumnIfMissing(db, table, 'approved_by', 'INTEGER REFERENCES users(id)')
+    }
+  },
+}
+
 const migrations = [
   {
     version: 1,
@@ -496,6 +559,9 @@ const migrations = [
   migrateSalvageAndLegacyIssued,
   migrateAllInOne,
   migrateAdaptabilityFoundation,
+  migrateLocationalDecisionDate,
+  migrateLocationalClearanceApproval,
+  migratePermitAndCertificateApproval,
 ]
 
 function backupBeforeMigration(db, fromVersion) {

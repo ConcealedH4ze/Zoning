@@ -104,10 +104,12 @@ export default function OPForm({ embedded = false, onClose }) {
   const toast = useToast()
   const { permissions } = useAuth()
   const canViewZa = Boolean(permissions?.canViewZaFields)
+  const canEditZa = Boolean(permissions?.canEditZaFields)
 
   const [recordId, setRecordId] = useState(id || null)
   const [form, setForm] = useState(emptyForm)
   const [source, setSource] = useState(null)
+  const approvalLocked = Boolean(source?.approved_at && !canEditZa)
   const [lastDocNo, setLastDocNo] = useState(null)
   const [loading, setLoading] = useState(Boolean(id || duplicateId))
   const [errors, setErrors] = useState({})
@@ -281,7 +283,7 @@ export default function OPForm({ embedded = false, onClose }) {
     recordId,
     source,
     payload,
-    enabled: Boolean(autosaveEnabled),
+    enabled: Boolean(autosaveEnabled) && !approvalLocked,
     identityFields: ['doc_no', 'owner_name'],
     onSource: handleSource,
     onCreated: (record) => {
@@ -353,6 +355,10 @@ export default function OPForm({ embedded = false, onClose }) {
 
   // A finishing step that saves pending changes before it closes the form.
   const done = async () => {
+    if (approvalLocked) {
+      toast('This permit is approved. Only the Zoning Administrator can edit it.', 'error')
+      return
+    }
     if (!autosaveEnabled) {
       toast('Resolve the message above before finishing.', 'error')
       return
@@ -395,6 +401,7 @@ export default function OPForm({ embedded = false, onClose }) {
       <DraftAttentionProvider fields={source?.missing_fields || []}>
       <FormLayout
         embedded={embedded}
+        disabled={approvalLocked}
         backTo={recordId ? `/op/${recordId}` : '/op'}
         backLabel={recordId ? source?.doc_no || 'Untitled draft' : 'Occupancy Permits'}
         eyebrow="Occupancy Permit"
@@ -431,7 +438,7 @@ export default function OPForm({ embedded = false, onClose }) {
                 status={source?.status || 'draft'}
                 label={isComplete ? (canViewZa ? 'Complete' : 'Sent to ZA') : 'Not finished yet'}
               />
-              <AutosaveStatus state={autosave} disabled={!autosaveEnabled} />
+              <AutosaveStatus state={autosave} disabled={!autosaveEnabled || approvalLocked} />
             </div>
             <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
               <Button
@@ -440,7 +447,7 @@ export default function OPForm({ embedded = false, onClose }) {
               >
                 Close
               </Button>
-              <Button variant="primary" onClick={done}>
+              <Button variant="primary" onClick={done} disabled={approvalLocked}>
                 Done
               </Button>
             </div>

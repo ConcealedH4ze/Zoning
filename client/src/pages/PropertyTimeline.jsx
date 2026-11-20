@@ -61,7 +61,7 @@ export default function PropertyTimeline() {
       >
         <label className="block">
           <span className="mb-1 block text-[11.5px] font-medium text-[var(--ink-3)]">Barangay id</span>
-          <input className="input w-[130px]" value={barangay} onChange={(event) => setBarangay(event.target.value)} inputMode="numeric" placeholder="e.g. 12" />
+          <input className="input w-[130px]" value={barangay} onChange={(event) => setBarangay(event.target.value)} placeholder="e.g. 51-A" />
         </label>
         <label className="block">
           <span className="mb-1 block text-[11.5px] font-medium text-[var(--ink-3)]">Lot no.</span>

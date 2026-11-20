@@ -27,6 +27,7 @@ import {
   SectionCard,
   SkeletonBlock,
   StatusBadge,
+  Textarea,
   ZaReadOnly,
 } from '../components/ui.jsx'
 import { ConfirmDialog, Modal } from '../components/Modal.jsx'
@@ -36,16 +37,38 @@ import LCForm from './LCForm.jsx'
 import OPForm from './OPForm.jsx'
 import ZCForm from './ZCForm.jsx'
 
-function ZaBlock({ value, canEdit, label }) {
+function ZaBlock({ value, canEdit, label, onSave, saving }) {
+  const [draft, setDraft] = useState(value || '')
+
+  useEffect(() => {
+    setDraft(value || '')
+  }, [value])
+
   if (!canEdit) return <ZaReadOnly value={value} label="Zoning Administrator only" />
   return (
-    <div className="rounded-lg border border-[var(--ok-border)] bg-[var(--ok-soft)] px-3.5 py-3">
-      <div className="mb-1 flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-[0.08em] text-[var(--ok)]">
+    <div className="rounded-lg border border-[var(--ok-border)] bg-[var(--ok-soft)] p-3.5">
+      <div className="mb-2 flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-[0.08em] text-[var(--ok)]">
         <ShieldCheck size={12} strokeWidth={2.2} /> {label}
       </div>
-      <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-[var(--ink)]">
-        {value ? value : <span className="italic text-[var(--ink-3)]">Nothing written yet. Use Edit to add your remarks.</span>}
-      </p>
+      <Textarea
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        maxLength={4000}
+        rows={3}
+        aria-label={`${label} remarks`}
+        placeholder="Add remarks..."
+      />
+      <div className="mt-2 flex justify-end">
+        <Button
+          size="sm"
+          variant="primary"
+          loading={saving}
+          disabled={draft === (value || '')}
+          onClick={() => onSave(draft)}
+        >
+          Save remarks
+        </Button>
+      </div>
     </div>
   )
 }
@@ -193,6 +216,7 @@ export default function RecordDetail({ moduleKey }) {
   const [deleting, setDeleting] = useState(false)
   const [history, setHistory] = useState(null)
   const [refreshKey, setRefreshKey] = useState(0)
+  const [zaSavingField, setZaSavingField] = useState('')
   const canEditZa = Boolean(permissions?.canEditZaFields)
   const canViewZa = Boolean(permissions?.canViewZaFields)
 
@@ -293,11 +317,46 @@ export default function RecordDetail({ moduleKey }) {
   const isZc = moduleKey === 'zc'
   const isDraft = record.status === 'draft'
   const status = isLc ? record.decision : 'Issued'
+  const approvalLabel = isLc ? 'Clearance' : isOp ? 'Permit' : 'Certificate'
+  const approvalNoun = approvalLabel.toLowerCase()
   const owner = isZc ? record.registered_owner : record.owner_name
   const date = isLc ? record.doc_date : record.date_issued
   const missing = (record.missing_fields || []).map((field) => config.missingFieldLabels?.[field] || field)
   const canDelete = canEditZa || (isDraft && Number(record.created_by) === Number(user?.id))
   const activity = data.activity || []
+  const saveZaField = async (field, value, savingKey = field) => {
+    setZaSavingField(savingKey)
+    try {
+      const result = await api.patch(`/${moduleKey}/${record.id}/merge`, {
+        version: record.version,
+        changes: { [field]: { from: record[field] ?? null, to: value } },
+      })
+      setData((current) => ({ ...current, record: result.record }))
+      setRefreshKey((current) => current + 1)
+      toast(field === 'decision' ? 'Decision saved.' : 'Remarks saved.')
+      return true
+    } catch (requestError) {
+      toast(requestError.message, 'error')
+      return false
+    } finally {
+      setZaSavingField('')
+    }
+  }
+  const approveCurrentRecord = async () => {
+    setZaSavingField('record-approval')
+    try {
+      const result = await api.post(`/${moduleKey}/${record.id}/approval`, {
+        version: record.version,
+      })
+      setData((current) => ({ ...current, record: result.record }))
+      setRefreshKey((current) => current + 1)
+      toast(`${approvalLabel} approved. Record staff can no longer edit it.`)
+    } catch (requestError) {
+      toast(requestError.message, 'error')
+    } finally {
+      setZaSavingField('')
+    }
+  }
 
   return (
     <>
@@ -320,6 +379,7 @@ export default function RecordDetail({ moduleKey }) {
                 label={isDraft ? 'Not finished yet' : canViewZa ? 'Complete' : 'Sent to ZA'}
               />
               {!isDraft && isLc && canViewZa ? <StatusBadge status={status} /> : null}
+              {!isDraft && record.approved_at ? <Badge tone="granted">{approvalLabel} approved</Badge> : null}
               {!isDraft && !isLc ? <Badge tone="granted">Issued</Badge> : null}
               {isOp && record.manual_override ? <Badge tone="warn">Manual LC</Badge> : null}
             </div>
@@ -370,9 +430,11 @@ export default function RecordDetail({ moduleKey }) {
                 <Copy size={14} /> Copy as new
               </Link>
             ) : null}
-            <button type="button" className="btn btn-primary" onClick={() => setEditOpen(true)}>
-              <Pencil size={14} /> {isDraft ? (canViewZa ? 'Continue draft' : 'Edit submission') : 'Edit'}
-            </button>
+            {!(record.approved_at && !canEditZa) ? (
+              <button type="button" className="btn btn-primary" onClick={() => setEditOpen(true)}>
+                <Pencil size={14} /> {isDraft ? (canViewZa ? 'Continue draft' : 'Edit submission') : 'Edit'}
+              </button>
+            ) : null}
           </div>
         </div>
       </div>
@@ -390,6 +452,39 @@ export default function RecordDetail({ moduleKey }) {
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="min-w-0 space-y-4">
+          <SectionCard
+            title={`${approvalLabel} approval`}
+            description={
+              isLc
+                ? 'Separate from the Granted/Denied decision. Approval prevents Encoder and Monitoring edits; the ZA can still make audited corrections.'
+                : `Approval prevents Encoder and Monitoring edits; the ZA can still make audited corrections.`
+            }
+          >
+            <DetailRow label="Approval status">
+              {record.approved_at ? <Badge tone="granted">Approved</Badge> : <Badge tone="warn">Not approved</Badge>}
+            </DetailRow>
+            {record.approved_at ? (
+              <>
+                <DetailRow label="Approved on">{formatDate(record.approved_at)}</DetailRow>
+                <DetailRow label="Approved by">{record.approved_by_name || '—'}</DetailRow>
+              </>
+            ) : canEditZa && !isDraft ? (
+              <div className="pt-2">
+                <Button
+                  variant="primary"
+                  loading={zaSavingField === 'record-approval'}
+                  disabled={Boolean(zaSavingField)}
+                  onClick={approveCurrentRecord}
+                >
+                  Approve {approvalNoun}
+                </Button>
+              </div>
+            ) : (
+              <p className="text-[13px] text-[var(--ink-3)]">
+                {isDraft ? `Complete this ${approvalNoun} before it can be approved.` : 'Waiting for the Zoning Administrator to approve this record.'}
+              </p>
+            )}
+          </SectionCard>
           {isLc ? (
             <>
               <SectionCard title="Applicant">
@@ -408,9 +503,37 @@ export default function RecordDetail({ moduleKey }) {
               </SectionCard>
               <SectionCard title={canViewZa ? 'Decision' : 'Special conditions'}>
                 {canViewZa ? (
-                  <DetailRow label="Decision">
-                    <StatusBadge status={record.decision} />
-                  </DetailRow>
+                  <>
+                    <DetailRow label="Decision">
+                      <StatusBadge status={record.decision} />
+                    </DetailRow>
+                    {record.decision ? (
+                      <DetailRow label={record.decision === 'Granted' ? 'Decision recorded on' : 'Decision date'}>
+                        {record.decision_at ? formatDate(record.decision_at) : 'Not recorded'}
+                      </DetailRow>
+                    ) : null}
+                    {canEditZa && !isDraft ? (
+                      <div className="flex flex-wrap gap-2 pt-2">
+                        <Button
+                          variant="primary"
+                          loading={zaSavingField === 'decision'}
+                          disabled={Boolean(zaSavingField)}
+                          onClick={() => saveZaField('decision', 'Granted')}
+                        >
+                          Set decision: Granted
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          className="border-[var(--danger)] text-[var(--danger)]"
+                          loading={zaSavingField === 'decision-denied'}
+                          disabled={Boolean(zaSavingField)}
+                          onClick={() => saveZaField('decision', 'Denied', 'decision-denied')}
+                        >
+                          Set decision: Denied
+                        </Button>
+                      </div>
+                    ) : null}
+                  </>
                 ) : null}
                 <DetailRow label="Special Condition/s">
                   <TextValue>{record.special_conditions}</TextValue>
@@ -428,7 +551,13 @@ export default function RecordDetail({ moduleKey }) {
                   {canViewZa ? (
                     <div>
                       <p className="label">{config.zaFieldLabel}</p>
-                      <ZaBlock value={record.remarks} canEdit={canEditZa} label="Zoning Administrator" />
+                      <ZaBlock
+                        value={record.remarks}
+                        canEdit={canEditZa}
+                        label="Zoning Administrator"
+                        onSave={(value) => saveZaField('remarks', value)}
+                        saving={zaSavingField === 'remarks'}
+                      />
                     </div>
                   ) : null}
                   <div>
@@ -479,7 +608,13 @@ export default function RecordDetail({ moduleKey }) {
               </SectionCard>
               {canViewZa ? (
                 <SectionCard title="ZA Comment">
-                  <ZaBlock value={record.za_comment} canEdit={canEditZa} label="Zoning Administrator" />
+                  <ZaBlock
+                    value={record.za_comment}
+                    canEdit={canEditZa}
+                    label="Zoning Administrator"
+                    onSave={(value) => saveZaField('za_comment', value)}
+                    saving={zaSavingField === 'za_comment'}
+                  />
                 </SectionCard>
               ) : null}
             </>
@@ -538,7 +673,13 @@ export default function RecordDetail({ moduleKey }) {
               </SectionCard>
               {canViewZa ? (
                 <SectionCard title="Remarks">
-                  <ZaBlock value={record.remarks} canEdit={canEditZa} label="Zoning Administrator" />
+                  <ZaBlock
+                    value={record.remarks}
+                    canEdit={canEditZa}
+                    label="Zoning Administrator"
+                    onSave={(value) => saveZaField('remarks', value)}
+                    saving={zaSavingField === 'remarks'}
+                  />
                 </SectionCard>
               ) : null}
             </>
@@ -584,25 +725,29 @@ export default function RecordDetail({ moduleKey }) {
                     <p className="mt-0.5 text-[13px] text-[var(--ink)]">
                       {entry.action === 'create'
                         ? 'Created the record'
-                        : entry.action === 'import'
-                          ? entry.old_value && Number(entry.old_value) > 0
-                            ? `Imported (${entry.old_value} ${Number(entry.old_value) === 1 ? 'detail' : 'details'} added during import)`
-                            : entry.new_value
-                              ? `Imported from Excel (Batch #${entry.new_value})`
-                              : 'Imported from Excel'
-                          : entry.action === 'complete'
-                          ? canViewZa
-                            ? 'Marked the record complete'
-                            : 'Submitted the record to ZA'
-                          : entry.action === 'reopen'
-                            ? canViewZa
-                              ? 'Reopened the record as a draft'
-                              : 'Returned the record for edits'
-                            : entry.action === 'delete'
-                              ? 'Deleted the record'
-                              : entry.field
-                                ? `Edited ${entry.field}`
-                                : 'Edited the record'}
+                        : entry.action === 'approve_clearance'
+                          ? 'Approved the clearance'
+                          : entry.action === 'approve_record'
+                            ? `Approved the ${approvalNoun}`
+                            : entry.action === 'import'
+                              ? entry.old_value && Number(entry.old_value) > 0
+                                ? `Imported (${entry.old_value} ${Number(entry.old_value) === 1 ? 'detail' : 'details'} added during import)`
+                                : entry.new_value
+                                  ? `Imported from Excel (Batch #${entry.new_value})`
+                                  : 'Imported from Excel'
+                              : entry.action === 'complete'
+                                ? canViewZa
+                                  ? 'Marked the record complete'
+                                  : 'Submitted the record to ZA'
+                                : entry.action === 'reopen'
+                                  ? canViewZa
+                                    ? 'Reopened the record as a draft'
+                                    : 'Returned the record for edits'
+                                  : entry.action === 'delete'
+                                    ? 'Deleted the record'
+                                    : entry.field
+                                      ? `Edited ${entry.field}`
+                                      : 'Edited the record'}
                     </p>
                     {entry.field && entry.action === 'update' && (entry.old_value || entry.new_value) ? (
                       <p className="mt-0.5 break-words text-[12px] text-[var(--ink-3)]">

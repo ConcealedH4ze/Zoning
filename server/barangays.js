@@ -2,9 +2,15 @@ import { db } from './db.js'
 import { recordAudit } from './audit.js'
 import { HttpError, nowIso } from './util.js'
 
-const NUMBER_PATTERN = /^[1-9]\d{0,2}$/
+// Barangay identifiers are not limited to whole numbers. Laoag records commonly
+// use codes such as "51-A", "51B", "Poblacion", or lettered subdivisions.
+const NUMBER_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9 ._/-]*[A-Za-z0-9])?$/
 
-export const normalizeBarangayNumber = (value) => String(value ?? '').trim()
+export const normalizeBarangayNumber = (value) =>
+  String(value ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/[a-z]/g, (letter) => letter.toUpperCase())
 export const normalizeBarangayName = (value) =>
   String(value ?? '')
     .trim()
@@ -19,7 +25,7 @@ export function validateBarangayInput(body) {
   const number = normalizeBarangayNumber(body?.number)
   const name = normalizeBarangayName(body?.name)
   const fieldErrors = {}
-  if (!NUMBER_PATTERN.test(number)) fieldErrors.number = 'Use a whole number from 1 to 999.'
+  if (!NUMBER_PATTERN.test(number)) fieldErrors.number = 'Enter a barangay number or code, such as 51, 51-A or 51B.'
   if (name.length < 2) fieldErrors.name = 'Enter the barangay name.'
   if (name.length > 80) fieldErrors.name = 'Name is too long.'
   if (Object.keys(fieldErrors).length) {
@@ -125,9 +131,13 @@ export function parseBarangayText(value) {
   if (!text) return null
   const cleaned = text.replace(/^brgy\.?\s*/i, '').trim()
   const pair =
-    cleaned.match(/^(\d{1,3})\s*[\u2013\u2014,;|/\\-]\s*(.+)$/) || cleaned.match(/^(\d{1,3})\s+(.+)$/)
+    cleaned.match(/^(.+?)\s*[\u2013\u2014,;|]\s*(.+)$/) ||
+    cleaned.match(/^(.+?)\s+-\s+(.+)$/) ||
+    cleaned.match(/^(\d+[A-Za-z0-9._/-]*)\s+(.+)$/)
   if (pair) return { number: pair[1], name: normalizeBarangayName(pair[2]) }
-  if (/^\d{1,3}$/.test(cleaned)) return { number: cleaned, name: null }
+  if (/^\d[A-Za-z0-9 ._/-]*$/.test(cleaned) || /^[A-Za-z][A-Za-z0-9]*$/.test(cleaned)) {
+    return { number: cleaned, name: null }
+  }
   return { number: null, name: cleaned }
 }
 

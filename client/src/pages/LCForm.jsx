@@ -55,7 +55,7 @@ const emptyForm = () => ({
   lot_no: '',
   building_coverage: '',
   project_type: '',
-  decision: 'Granted',
+  decision: '',
   special_conditions: '',
   or_no: '',
   or_date: '',
@@ -79,7 +79,7 @@ function toForm(record, duplicate = false) {
         ? Number(record.building_coverage).toFixed(2)
         : '',
     project_type: record.project_type || '',
-    decision: record.decision || (duplicate ? 'Granted' : ''),
+    decision: duplicate ? '' : record.decision || '',
     special_conditions: record.special_conditions || '',
     or_no: record.or_no || '',
     or_date: record.or_date || '',
@@ -126,10 +126,12 @@ export default function LCForm({ embedded = false, onClose }) {
   const toast = useToast()
   const { permissions } = useAuth()
   const canViewZa = Boolean(permissions?.canViewZaFields)
+  const canEditZa = Boolean(permissions?.canEditZaFields)
 
   const [recordId, setRecordId] = useState(id || null)
   const [form, setForm] = useState(emptyForm)
   const [source, setSource] = useState(null)
+  const clearanceLocked = Boolean(source?.approved_at && !canEditZa)
   const [lookups, setLookups] = useState({ barangays: [], classifications: [] })
   const [projectTypes, setProjectTypes] = useState([])
   const [lastDocNo, setLastDocNo] = useState(null)
@@ -287,7 +289,7 @@ export default function LCForm({ embedded = false, onClose }) {
     recordId,
     source,
     payload,
-    enabled: Boolean(autosaveEnabled) && !barangayDirty,
+    enabled: Boolean(autosaveEnabled) && !barangayDirty && !clearanceLocked,
     identityFields: ['doc_no', 'owner_name'],
     onSource: handleSource,
     onCreated: (record) => {
@@ -360,6 +362,7 @@ export default function LCForm({ embedded = false, onClose }) {
 
   // A finishing step that saves pending changes before it closes the form.
   const done = async () => {
+    if (clearanceLocked) return
     if (barangayDirty && barangayRef.current) {
       const resolved = await barangayRef.current.resolve({ quiet: false })
       if (!resolved?.ok) {
@@ -425,6 +428,7 @@ export default function LCForm({ embedded = false, onClose }) {
       <DraftAttentionProvider fields={source?.missing_fields || []}>
       <FormLayout
         embedded={embedded}
+        disabled={clearanceLocked}
         backTo={recordId ? `/lc/${recordId}` : '/lc'}
         backLabel={recordId ? source?.doc_no || 'Untitled draft' : 'Locational Clearances'}
         eyebrow="Locational Clearance 2026"
@@ -438,6 +442,11 @@ export default function LCForm({ embedded = false, onClose }) {
         }
         meta={
           <>
+            {clearanceLocked ? (
+              <Alert tone="warn" title="This clearance has been approved">
+                Only the Zoning Administrator can make further changes.
+              </Alert>
+            ) : null}
             <DraftBanner
               record={source}
               config={config}
@@ -470,7 +479,7 @@ export default function LCForm({ embedded = false, onClose }) {
               >
                 Close
               </Button>
-              <Button variant="primary" onClick={done}>
+              <Button variant="primary" onClick={done} disabled={clearanceLocked}>
                 Done
               </Button>
             </div>
