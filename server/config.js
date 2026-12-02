@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import dotenv from 'dotenv'
@@ -21,7 +22,12 @@ export const config = {
   dataDir,
   dbPath: process.env.DB_PATH ? path.resolve(root, process.env.DB_PATH) : path.join(dataDir, 'zoning.db'),
   backupDir: resolveDir(process.env.BACKUP_DIR, path.join(dataDir, 'backups')),
+  // Optional second location (another drive or a network share). Backups are
+  // copied there only after they pass the integrity check.
+  backupMirrorDir: process.env.BACKUP_MIRROR_DIR ? resolveDir(process.env.BACKUP_MIRROR_DIR) : '',
   backupRetention: Math.max(1, Number(process.env.BACKUP_RETENTION) || 30),
+  backupMaxAgeHours: Math.max(1, Number(process.env.BACKUP_MAX_AGE_HOURS) || 36),
+  backupMinFreeMb: Math.max(0, Number(process.env.BACKUP_MIN_FREE_MB) || 1024),
   baseUrl: (process.env.BASE_URL || '').trim().replace(/\/+$/, ''),
   port: Number(process.env.PORT) || 8080,
   host: process.env.HOST || '0.0.0.0',
@@ -30,7 +36,6 @@ export const config = {
   distDir: path.join(root, 'dist'),
   importDir: path.join(dataDir, 'imports'),
   assetDir: resolveDir(process.env.ASSET_DIR, path.join(dataDir, 'assets')),
-  attachmentDir: resolveDir(process.env.ATTACHMENT_DIR, path.join(dataDir, 'attachments')),
   // Opaque `/v/<token>` verification is public (rate limited, noindex); the
   // legacy id-based `/verify/:module/:id` page stays LAN-only. Set
   // VERIFY_PUBLIC=0 to keep both on the office network.
@@ -39,9 +44,49 @@ export const config = {
 
 fs.mkdirSync(config.importDir, { recursive: true })
 
-export function baseUrlFor(req) {
+/** Best private IPv4 address of this computer, preferring the usual LAN ranges. */
+export function lanAddress() {
+  const found = []
+  for (const entries of Object.values(os.networkInterfaces())) {
+    for (const entry of entries || []) {
+      if (entry.family !== 'IPv4' || entry.internal) continue
+      if (entry.address.startsWith('169.254.')) continue // link-local, never routable here
+      found.push(entry.address)
+    }
+  }
+  const rank = (ip) => (ip.startsWith('192.168.') ? 0 : ip.startsWith('10.') ? 1 : ip.startsWith('172.') ? 2 : 3)
+  found.sort((a, b) => rank(a) - rank(b))
+  return found[0] || ''
+}
+
+function isLoopbackHost(host = '') {
+  const value = String(host).trim().toLowerCase()
+  if (!value) return false
+  const name = value.startsWith('[') ? value.slice(1, value.indexOf(']')) : value.replace(/:\d+$/, '')
+  return name === 'localhost' || name === '::1' || name === '0.0.0.0' || name.startsWith('127.')
+}
+
+/**
+ * The address a phone must use to reach this server, and therefore what a QR
+ * code contains. `BASE_URL` wins; otherwise a request that already arrived on
+ * a real address is reused, and a request that arrived on localhost is
+ * rewritten to this computer's LAN address — `localhost` inside a scanned
+ * code only ever points the phone at itself.
+ */
+export function qrBaseUrl(req = null) {
   if (config.baseUrl) return config.baseUrl
-  return `${req.protocol}://${req.get('host')}`
+  const protocol = req?.protocol === 'https' ? 'https' : 'http'
+  if (req) {
+    const host = req.get?.('host') || ''
+    if (host && !isLoopbackHost(host)) return `${protocol}://${host}`
+  }
+  const ip = lanAddress()
+  if (ip) return `${protocol}://${ip}:${config.port}`
+  return req && req.get?.('host') ? `${protocol}://${req.get('host')}` : `${protocol}://localhost:${config.port}`
+}
+
+export function baseUrlFor(req) {
+  return qrBaseUrl(req)
 }
 
 /** Loopback or RFC1918 address — the office LAN. */

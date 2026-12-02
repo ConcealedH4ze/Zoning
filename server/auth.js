@@ -14,15 +14,19 @@ export const verifyPassword = (password, hash) => bcrypt.compare(password, hash)
 
 export function permissionsFor(role) {
   const recordRole = role === 'encoder' || role === 'monitoring' || role === 'za'
+  // Monitoring is a pure observer on the zoning registries: it reads, tracks,
+  // reports and exports, and keeps its own inspection records, but it never
+  // creates, edits, deletes or imports an LC, OP or ZC.
+  const recordEditor = role === 'encoder' || role === 'za'
   const administrator = role === 'admin'
-  // IT runs accounts, the audit log, backups and role changes, but zoning
-  // classifications stay with the Administrator.
-  const itAdministrator = role === 'it_admin'
-  const systemAdministrator = administrator || itAdministrator
+  // The Zoning Administrator also runs the office system — accounts, role
+  // changes, the audit log and backups — on top of the zoning records.
+  const systemAdministrator = administrator || role === 'za'
   return {
     canViewRecords: recordRole,
-    canEditRecords: recordRole,
-    canCompleteRecords: recordRole,
+    canViewMonitoring: role === 'monitoring' || role === 'za',
+    canEditRecords: recordEditor,
+    canCompleteRecords: recordEditor,
     canEditZaFields: role === 'za',
     // Non-ZA roles must never see Decision or Remarks. The QR is different:
     // every record role can view and print it, and it carries no ZA-only data.
@@ -30,15 +34,16 @@ export function permissionsFor(role) {
     canViewZaHistory: role === 'za',
     canViewAdminAudit: systemAdministrator || role === 'za',
     canManageUsers: systemAdministrator,
-    canAssignRoles: administrator || itAdministrator,
+    canAssignRoles: systemAdministrator,
     canManageClassifications: administrator || role === 'za',
     canManageBackups: systemAdministrator,
-    canAccessSettings: systemAdministrator || role === 'za',
-    canExport: role === 'monitoring' || role === 'za',
-    canImport: recordRole,
+    canAccessSettings: systemAdministrator,
+    canExport: recordRole,
+    canImport: recordEditor,
     // Printing, QR and reporting capabilities ported from the Django build.
     canPrintCertificate: recordRole,
-    canReprint: role === 'za',
+    // Reprints are a normal desk action, not a ZA-only override.
+    canReprint: recordRole,
     // One office-wide certificate template: only the ZA may move fields or
     // replace the form image, and every role prints with that saved layout.
     canTunePrintLayout: role === 'za',
@@ -53,7 +58,6 @@ export function permissionsFor(role) {
     canManageTemplates: role === 'za',
     canPrintOfficial: role === 'za',
     canCloseYear: role === 'za',
-    canManageAttachments: recordRole,
   }
 }
 
@@ -80,17 +84,22 @@ export function userCount() {
   return Number(db.prepare('SELECT COUNT(*) AS n FROM users').get().n)
 }
 
-export async function createSession(res, userId) {
+export async function createSession(res, userId, req = null) {
   const token = crypto.randomBytes(32).toString('base64url')
   const now = new Date()
   const expires = new Date(now.getTime() + config.sessionIdleMinutes * 60_000)
+  const ip = req ? String(req.ip || req.socket?.remoteAddress || '').slice(0, 60) || null : null
+  const userAgent = req ? String(req.get?.('user-agent') || '').slice(0, 250) || null : null
   db.prepare(
-    'INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?, ?)',
-  ).run(hashToken(token), userId, now.toISOString(), now.toISOString(), expires.toISOString())
+    `INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, expires_at, ip, user_agent)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(hashToken(token), userId, now.toISOString(), now.toISOString(), expires.toISOString(), ip, userAgent)
   res.cookie(COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: 'lax',
-    secure: false, // LAN deployment is plain HTTP; the app is never exposed to the internet.
+    // Plain-HTTP LAN deployment keeps working; behind the documented nginx
+    // HTTPS proxy the cookie is marked secure so it never travels in clear.
+    secure: Boolean(req?.secure),
     path: '/',
     maxAge: COOKIE_MAX_AGE,
   })

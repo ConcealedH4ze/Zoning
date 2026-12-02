@@ -1,6 +1,6 @@
 # OCPDC Zoning — City of Laoag
 
-Offline web system for encoding **Locational Clearances (LC)**, **Occupancy Permits (OP)** and **Zoning Certificates (ZC)**, with shared drafts and autosave, automatic status and QR assignment, public token verification, ZA-only Decision and Remarks, multiple OR receipts per record, certificate printing on the official forms, reports, a review queue and Excel import/export.
+Offline web system for encoding **Locational Clearances (LC)**, **Occupancy Permits (OP)**, **Zoning Certificates (ZC)** and **business Monitoring** records, with shared drafts and autosave, automatic status and QR assignment, public token verification, ZA-only Decision and Remarks, multiple OR receipts per record, certificate printing on the official forms, reports, a review queue and Excel import/export.
 
 Built for a single office PC or small server on the LGU Laoag local network. No cloud services, no external CDNs; fonts, icons and scripts are all served from this machine.
 
@@ -10,26 +10,26 @@ Built for a single office PC or small server on the LGU Laoag local network. No 
 
 | Area | Details |
 | --- | --- |
-| Records | LC 2026, OP and ZC registries with search, date/classification/barangay filters, sorting and pagination. The Decision filter, Decision column and **Awaiting decision** tab are ZA-only |
+| Records | LC 2026, OP, ZC and Monitoring registries with search, date/classification/barangay/inspector/follow-up filters, sorting and pagination. The Decision filter, Decision column and **Awaiting decision** tab are ZA-only on LC; on Monitoring, Decision, Remarks, follow-up status/due date, overdue detection, optional LC/ZC/OP linking and the conditions checklist belong to the inspection workflow |
 | Drafts | New records start as shared drafts and autosave after typing stops. Status is never chosen: a record becomes complete as soon as its required fields are valid, and shows missing fields and last editor while it is still a draft. Completed records never revert to draft |
 | Forms | Single-column grouped forms, autofocus, Tab/Enter flow, field-level merge, presence banner, sticky status/autosave bar (no Save, Submit or Mark complete buttons), 44px touch targets |
-| Roles | **Administrator**, **IT Administrator**, **Encoder**, **Monitoring**, **Zoning Administrator (ZA)**. New users choose their own role at registration; an Administrator or IT Administrator can change it later. Several users can hold the ZA role |
+| Roles | **Administrator**, **Encoder**, **Monitoring**, **Zoning Administrator (ZA)**. New users choose their own role at registration; an Administrator or Zoning Administrator can change it later. Several users can hold the ZA role |
 | ZA fields | LC **Decision**, LC/ZC **Remarks** and OP **ZA Comment** are **enforced on the server**. For Encoders and Monitoring the fields do not exist: they are not shown, not returned by the API, not searchable, not filterable and not exported. Every ZA change is audited with old value, new value, user and timestamp |
 | Record approval | The ZA can separately approve each LC, OP and ZC, recording the approver and date. LC approval does not change its Granted/Denied Decision. After approval, Encoders and Monitoring cannot edit the record; the ZA can still make audited corrections |
 | Accounts | Registration with Admin approval, approve/disable/reset password, forced password change after a reset, self-service password change, idle session timeout |
 | Document numbers | Free-form, unique per module, case-insensitive with trimmed spaces, with a link to the conflicting record and a last-used hint |
 | Concurrency | Required version numbers plus field-level merge; two people editing different fields both succeed, while the same field prompts a keep-mine/keep-theirs conflict |
 | QR | **Available to every record role.** Every record gets its QR automatically at first save, and the code is stable — it encodes an opaque `/v/<token>` link that survives renumbering and edits. Encoder, Monitoring and ZA can view the code, download the PNG, copy it and print the 90 × 55 mm label. The ZA can withdraw a code or issue a replacement; withdrawn and replaced codes verify with an explicit notice |
-| Verification | Public `/v/<token>` page showing document no., owner, date and status, rate-limited and marked `noindex`. The older id-based `/verify/<module>/<id>` page still works on the office network. Neither shows payments or internal remarks |
-| Receipts | Any record can hold several OR rows (split payments) with OR number, OR date and amount; the legacy `or_no`/`or_date`/`amount_paid` columns stay in sync as a summary so exports, reports and printed forms keep working. Duplicate OR numbers across records raise a non-blocking warning |
-| Printing | **Print certificate** for LC, ZC and OP renders the values and the QR on the blank form at millimetre positions, using an embedded DejaVu font for ₱. The template is **office-wide and ZA-only to set**: one saved layout per document type is used by every encoder, monitoring staff member and ZA. Includes a calibration sheet, per-printer offsets, an optional form scan for preview only, a reprint guard that requires the ZA and a reason, and a print log |
-| Reports | Yearly and monthly collection, barangay and classification breakdowns, Granted/Denied counts, inspection coverage, granted LCs with no OP, undated records, other years, and a reconciliation line. Workbook-layout `.xlsx` exports per module |
+| Verification | Public `/v/<token>` page showing the form the code is attached to: document no., date, owner, location, lot, title, land and building areas, classification, project type, conditions and the LC decision, read from the same office-wide print layout. Rate-limited and marked `noindex`. The older id-based `/verify/<module>/<id>` page still works on the office network. Neither shows payments or internal (ZA-only) remarks |
+| Receipts | Any record can hold several OR rows (split payments) with OR number, OR date and amount; the legacy `or_no`/`or_date`/`amount_paid` columns stay in sync as a summary so exports, reports and printed forms keep working. Duplicate OR numbers across records raise a non-blocking warning, and Reports adds a Receipt check line and export sheet showing how much sits on a reused OR |
+| Printing | **Print certificate** for LC, ZC and OP. LC and ZC print as a **complete document on blank paper**, following the office Word files (`Locational Clearance.docx` and `Zoning Clearance.docx`): letterhead, body, conditions, signature boxes, O.R. block, QR code and footer. The older overlay renderer still prints values and the QR onto a pre-printed form at millimetre positions. Signatories are effective-dated office terms resolved from the certificate's own date, so an officer change never edits a template. The template and terms are **office-wide and ZA-only to set**, with a calibration view, per-printer offsets, reprints from any record role, and a print log |
+| Reports | Yearly and monthly collection, barangay and classification breakdowns, a reclassification log (every lot whose zone changed between records, with the earlier and newer record), Granted/Denied counts, inspection coverage, monitoring inspections by inspector/barangay/month (separate from collection totals), granted LCs with no OP, undated records, other years, and a reconciliation line. Workbook-layout `.xlsx` exports per module (including Monitoring) |
 | Review queue | Rows imported from the prototype workbook that need a ZA decision, grouped by problem. Accepting applies and audits the correction; dismissing requires a reason |
-| Search and history | Global search by number, owner, lot, OR no., barangay or legacy number format, QR scan/paste box, and a property-history timeline linking every LC, ZC and OP for one lot |
-| Collections | Read-only total collection footer on filtered LC tables, and a summary line in exports |
+| Search and history | Global search by number, business name, owner, lot, OR no., barangay or legacy number format, QR scan/paste box, and a property-history timeline linking every LC, ZC, OP and Monitoring inspection for one lot |
+| Collections | Read-only total collection footer on every filtered registry — LC, OP and ZC each show their own total — plus a summary line in exports |
 | Excel | Export `.xlsx`/CSV in the original column order; import `.xlsx` with sheet choice, column mapping preview and duplicate check |
-| Dashboard | Counts per module, collection this month, and for ZA only Granted vs Denied plus an **LCs awaiting decision** strip |
-| Backups | Automatic daily snapshot (after 02:00) plus manual download for Admin. Retention is configurable |
+| Dashboard | Counts per module, collection this month, Monitoring work counts (open follow-ups, due today, overdue, non-compliant open, my open), and for ZA only Granted vs Denied plus an **LCs awaiting decision** strip and the open consistency notes, matching the ZA inbox |
+| Backups | Automatic daily snapshot (after 02:00) plus manual download for an Administrator or the ZA. Retention is configurable |
 | Audit | Record activity timeline and per-field audit entries, plus user-administration and backup audit; soft delete only |
 
 ---
@@ -59,11 +59,15 @@ cp .env.example .env
 
 | Setting | Meaning |
 | --- | --- |
-| `BASE_URL` | Address staff use to reach the server, e.g. `http://zoning-laoag.local` or `http://192.168.1.50:8080`. **This is what QR codes contain.** Leave blank only while testing; otherwise QR codes will point at `localhost` |
+| `BASE_URL` | Optional. The address staff and phones use to reach the server, e.g. `http://zoning-laoag.local` or `http://192.168.1.50:8080`. **This is what QR codes contain.** Leave it blank to use the request's own address, or this computer's LAN address when the request came from localhost |
 | `PORT` / `HOST` | Default `8080` / `0.0.0.0` (reachable on the LAN) |
 | `DB_PATH` | SQLite file. Default `./data/zoning.db` |
 | `BACKUP_DIR` | Folder for automatic daily backups. **Point this at a second drive**, e.g. `D:\ZoningBackups` |
 | `BACKUP_RETENTION` | Number of backup files to keep (default 30) |
+| `BACKUP_MIRROR_DIR` | Optional second copy of every verified backup: another drive or a share |
+| `BACKUP_MAX_AGE_HOURS` | Warn in Admin home and at startup when the last verified backup is older than this (default 36) |
+| `BACKUP_MIN_FREE_MB` | Warn when free space in the backup folder drops below this (default 1024) |
+| `ENFORCE_ORIGIN` | `1` (default) refuses cross-site writes; set `0` only for a trusted tool |
 | `SESSION_IDLE_MINUTES` | Idle timeout for shared PCs (default 30, minimum 5) |
 | `TRUST_PROXY` | Leave `0` unless the app sits behind a reverse proxy you control |
 
@@ -79,9 +83,9 @@ Open `http://<server-address>:8080` from a workstation. The server prints its LA
 
 On an empty database, the login page shows **“First-time setup”**.
 
-1. Open **Create the administrator account**.
-2. Register with a real name, username and password. This first account becomes the **Administrator** and is signed in immediately.
-3. Staff register at the same page and choose their own role (Encoder, Monitoring or Zoning Administrator). The account stays **pending** until an Administrator or IT Administrator approves it in **Users**. Approval keeps the requested role; an Administrator or IT Administrator can change roles afterwards.
+1. Open **Create the Zoning Administrator account**.
+2. Register with a real name, username and password. This first account becomes the **Zoning Administrator** and is signed in immediately. (Choose **Administrator** in the role list instead only for a system-only account with no access to zoning records.)
+3. Staff register at the same page and choose their own role (Encoder, Monitoring or Zoning Administrator). The account stays **pending** until an Administrator or Zoning Administrator approves it in **Users**. Approval keeps the requested role; an Administrator or Zoning Administrator can change roles afterwards.
 
 No account names or ZA assignments are hardcoded.
 
@@ -101,13 +105,19 @@ No barangays are pre-loaded. The first LC or ZC that needs a barangay adds it in
 
 | Role | Can do |
 | --- | --- |
-| Encoder | Create and edit drafts and unapproved records. Import records from Excel into each module; discard their own drafts and undo their own imports. A record becomes **Submitted** to ZA automatically once its required fields are valid. Never sees or edits ZA fields. Cannot export |
-| Monitoring | Everything an Encoder can, plus the dashboard, `.xlsx`/CSV export (without the ZA columns) and Excel import. Never sees or edits ZA fields |
-| Zoning Administrator | Everything a records user can, plus the LC Decision, separate approval for every LC/OP/ZC, LC/ZC Remarks, OP ZA Comment, the Awaiting decision filter, QR history, Excel import, undo any import batch, delete any record, and the zoning classifications list in Settings |
+| Encoder | Create and edit drafts and unapproved records. Import records from Excel into each module; discard their own drafts and undo their own imports. A record becomes **Submitted** to ZA automatically once its required fields are valid. Never sees or edits ZA fields. Can export LC, OP and ZC to Excel/CSV (without the ZA columns), but not Monitoring records |
+| Monitoring | **Read-only on LC, OP and ZC:** view every record, its QR label and certificate, export `.xlsx`/CSV without the ZA columns, run Reports, and follow the property timeline. Owns the **Monitoring** registry — inspections, decisions, remarks, inspector, follow-up status and due date, and the optional LC/ZC/OP link that prefills the owner, location, lot no., title number and conditions — and can create and edit those records only. Cannot create, edit, delete or import an LC, OP or ZC. Never sees ZA fields |
+| Zoning Administrator | Everything a records user can, plus the LC Decision, separate approval for every LC/OP/ZC, LC/ZC Remarks, OP ZA Comment, the Awaiting decision filter, QR history, Excel import, undo any import batch, delete any record, and the office system itself: approving and disabling accounts, resetting passwords, changing roles, database backups, the audit log, the QR verification setting and the zoning classifications list in Settings |
 | Administrator | Approve users, change roles, reset passwords, backups, classifications. **No access to zoning records, drafts, exports, imports, the record dashboard or barangays** |
-| IT Administrator | Approve and disable accounts, reset passwords, change roles (including granting Administrator), the system audit log and database backups, but **not** the zoning classifications in Settings. **No access to zoning records, drafts, exports, imports, the record dashboard or barangays** |
 
-Encoder, Monitoring and the Zoning Administrator can import records from Excel. After ZA approval, any LC, OP or ZC is read-only to Encoders and Monitoring; only the ZA can make further edits. Only the ZA can delete completed records and undo someone else's import batch (users can undo their own batches). Every record role can view QR codes and print labels. QR codes are assigned automatically; there is no button to generate one. Only Monitoring and the ZA can export, and Monitoring's export omits every ZA column. Admin manages the system but is deliberately excluded from record endpoints, so IT cannot browse zoning data through the app. The server enforces this, not just the sidebar.
+Encoder and the Zoning Administrator can import records from Excel. Monitoring is read-only on LC, OP and ZC: it can view, export, print and report on them but not create, edit, delete or import them, while its own Monitoring records stay fully editable. After ZA approval, any LC, OP or ZC is read-only to Encoders and Monitoring; only the ZA can make further edits. Only the ZA can delete completed records and undo someone else's import batch (users can undo their own batches). Every record role can view QR codes and print labels. QR codes are assigned automatically; there is no button to generate one. Encoder, Monitoring and the ZA can export LC, OP and ZC, and every non-ZA export omits the ZA columns; Monitoring records can be exported only by Monitoring and the ZA. The Administrator role manages the system but is deliberately excluded from record endpoints, so a system-only account cannot browse zoning data through the app. The Zoning Administrator runs both the records and the office system. The server enforces this, not just the sidebar.
+
+### Sign-in and sessions
+
+- Passwords are at least 12 characters and cannot contain your username or name. The last three passwords cannot be reused.
+- Five failed sign-ins for one account (or fifty from one address) in ten minutes lock sign-in for ten minutes; failed attempts and lockouts are audited.
+- **Sign out of every device** is beside the normal sign-out. Administrators and Zoning Administrators can also see every signed-in account on the **Audit log** page and revoke one with **Revoke**.
+- The account audit is hash-chained: each entry includes the previous entry's hash, and the Audit log shows **Chain verified** or the first broken row. This detects edits made outside the app; it does not prevent someone with file access from deleting the whole database, so keep the backup copies described in section 5.
 
 ### Drafts and completion
 
@@ -117,6 +127,8 @@ Encoder, Monitoring and the Zoning Administrator can import records from Excel. 
 - When the last required field is saved the status changes in the same response, with one quiet toast: “All required fields filled. Submitted to ZA.” (ZA sees “Record complete.”). The registry tab and status chip say **Submitted** for Encoder and Monitoring and **Complete** for ZA.
 - **Complete records are sticky.** Once complete, a record never silently reverts to draft. If an edit would blank a required field, the server refuses it with `required_field_empty`, the typed value stays in the form with an inline “Required” message, and the record keeps its saved value and status. There is no Reopen action.
 - LC completion does **not** require a decision or clearance approval. The ZA records the Granted/Denied Decision separately from the LC **Approve clearance** action. The ZA can also approve OPs and ZCs. Each approval records its own date and approver and locks the record for Encoders and Monitoring; LC approval does not change its Decision.
+- **ZC tax declaration classifications** — the classification written in the tax declaration is a repeatable list. **Add classification** adds another free-text row, and each row can be removed; the certificate stores them in order and the joined values keep printing, searching and exporting as before.
+- **ZC certificate details** — the certification paragraph quotes a project description and the Locational Clearance number and date. Those three optional fields sit in **Certificate details**; the full certificate prints them, and the dialog warns while they are blank.
 - ZA forms have a light protected-editing guard: a non-ZA field that already had a saved value is view-only until ZA confirms **Edit** in a small popover. The confirmation can be set to **Don’t remind me this session** (kept in the browser tab, cleared at logout or after 30 idle minutes). Empty fields and anything typed in the current visit stay editable; ZA-only fields are never locked.
 - Completed records can still be edited, with audit entries, and those edits autosave through the same field-level merge and conflict flow as drafts. Once an LC, OP or ZC is approved, only the ZA can edit it.
 - Collections, dashboard counts and default exports use complete records only. Export has an **Include drafts** option, which adds a Status column.
@@ -124,15 +136,27 @@ Encoder, Monitoring and the Zoning Administrator can import records from Excel. 
 
 ### Barangays and Settings
 
-**Property location (LC and ZC forms)** — type the barangay number (for example `77`) or start typing the name. Suggestions come from barangays already on file. If the number and name are not yet on file, the pair is added when you leave the two fields, and the record uses it immediately. **Manage barangays** in the form renames a barangay. Selecting a number fills the name; typing a name finds the number. Property location is stored as `Brgy. 12 – San Jose`.
+**Property location (LC, ZC and Monitoring forms)** — type the barangay name, and the number if you know it (for example `77`). The number is optional and a number can belong to several barangays (`51-A – Nalbo` and `51-A – Nangalisan` can both be on file), so the name is what identifies a place. Suggestions come from barangays already on file. When the name is not yet on file, the new barangay is added once you confirm it, and the record uses it immediately. **Manage barangays** in the form renames a barangay. A number with exactly one match fills the name in for you. Property location is stored as `Brgy. 12 – San Jose`, or `Brgy. San Jose` when no number is recorded.
 
-Barangays are maintained by record users (Encoder, Monitoring, ZA) from the LC/ZC form; the Administrator cannot view or change them. When a number and name are entered, the server returns the canonical barangay so both forms display the same official spelling. Every create and rename is recorded in the audit log with the user, time, and old/new values.
+Barangays are maintained by record users (Encoder, Monitoring, ZA) from the LC/ZC form; the Administrator cannot view or change them. The name has to be unique, but numbers may repeat. When a name is entered, the server returns the canonical barangay so both forms display the same official spelling. Every create and rename is recorded in the audit log with the user, time, and old/new values.
 
-**Settings → Zoning classifications** — the standard list ships seeded (Agri-PDASZ, Agri-PTASZ, Res-GRZ, R1–R3, Comm-GCZ, C1–C3, Institutional, Industrial) and can be extended. Settings also holds backups. An Administrator sees both sections, a Zoning Administrator sees only classifications, and an IT Administrator sees only Database & backups.
+**Settings → Zoning classifications** — the standard list ships seeded (Agri-PDASZ, Agri-PTASZ, Res-GRZ, R1–R3, Comm-GCZ, C1–C3, Institutional, Industrial) and can be extended. Each classification carries an **Evaluation citation** — the ordinance text printed under Evaluation of Facts on the LC certificate — edited in the same table or entered when the classification is added; the LC cannot print a complete certificate until the record's classification has one. Settings also holds backups. An Administrator and the Zoning Administrator see both sections.
+
+### Monitoring records
+
+The **Monitoring** registry holds business inspections. Each record has a business name, business owner, property location and lot number, inspection date, a **Compliant / Non-compliant** decision, remarks, and the Monitoring staff member who inspected it. Decision and Remarks belong to the inspector here, so every records role can set them; they are not ZA-only. Every record gets a QR code, and scanning it opens a read-only verification card with the business, owner, location, lot, inspection date and decision (remarks stay internal). Monitoring records can be exported to Excel but not imported, and they have no certificate print layout.
 
 ### OP linked to an LC
 
 Choosing an LC in the Occupancy Permit form fills the owner, LC approval date, project type and special condition. Turn on **Manual override** for legacy LCs that are not in the system; the OP still stores the LC number, with no foreign key. An OP cannot be completed with manual override enabled unless the LC number is filled in.
+
+### ZA inbox, review queue and consistency checks
+
+- **ZA inbox** (`/za`, with a count badge in the menu) collects everything waiting on the Zoning Administrator: complete clearances without a decision, approvals pending for LC/OP/ZC, open review items, reprints in the last 30 days, drafts untouched for 7 days, and consistency notes. Every row links to the record where the action is audited.
+- **Review queue** rows can be selected and handled in one transaction — **Accept selected** applies each row's suggested value, **Dismiss selected** needs one reason for all of them. A batch is all-or-nothing: if one row has no usable value, nothing changes and the message names that row.
+- **Consistency checks** flag an OP whose copied clearance details no longer match the linked LC, an OP linked to a denied, undecided or more-than-one-year-old LC, a ZC whose area rows contradict its total or target, a clearance received after it was issued, an OP with no ZC despite one existing for the same lot, zero or missing areas, the same OR number on more than one record, impossible, future or inverted dates, and document numbers outside the `YYYY-NNN` / `YYYY-ZC-NNN` formats. Only the OP snapshot has a repair button (**Refresh from LC**, ZA only); every other item opens the record. A record page shows its own notes to the ZA.
+- **New saves are gated, legacy rows stay readable.** A new OP can only link a complete, Granted LC dated within one year of the permit, and completion re-checks that link; manual override still accepts a typed legacy clearance. A new LC or ZC completes only with a positive land/total area and area rows that add up to the area to be classified, and all four modules refuse a future issue/inspection date. The certificate print gates repeat these checks, so a legacy record with a blank legal field or a contradictory area cannot print until it is corrected. Existing complete records remain editable; the consistency checks list what needs repair.
+- **Receipt date and ZC link.** The LC form has a separate **Date of Receipt** (blank means the same as the issue date); the certificate prints both. An OP can link a completed Zoning Certificate, which copies its number and issue date, or keep a typed legacy ZC number under manual override. Titles remain optional; the legal fields the certificate needs are enforced at completion and print.
 
 ### QR and verification
 
@@ -142,17 +166,29 @@ The detail page shows the live QR panel to Encoder, Monitoring and ZA, with a st
 
 Scanning opens `/v/<token>`. The page is read-only, shows the document number, owner, date and status with a **Valid** badge, and hides payments and internal remarks. A draft, and an LC that is complete but has no decision yet, always show **Not valid yet** without record details. A withdrawn or replaced code shows that it is no longer valid, without exposing the reason.
 
-Token links are public (rate-limited, `X-Robots-Tag: noindex`, no record id) so a certificate can be checked from any phone. The older id-based `/verify/<module>/<id>` link remains LAN-only. Set `VERIFY_PUBLIC=0` to keep token links on the office network as well.
+QR codes contain `http://<LAN address>:8080/v/<token>`, the address a phone on the office network can actually open — never `localhost`. With `BASE_URL` blank the server substitutes its own LAN address, so a scan works without extra setup; the startup log prints the exact `QR links:` address in use.
 
-On the record page, **Certificate** opens a print window over the record: the form scan with the values positioned on it, a **Calibration sheet** button, and **Print PDF**. The PDF contains only the values and the QR. The first print is free; a reprint needs the ZA role and a reason, and every print is recorded. Correct paper alignment with the printer offsets in **Printing** rather than moving each field.
+Token links are public (rate-limited, `X-Robots-Tag: noindex`, no record id) so a certificate can be checked from any phone on that network. The older id-based `/verify/<module>/<id>` link remains LAN-only. Set `VERIFY_PUBLIC=0` to keep token links on the office network as well.
+
+On the record page, **Certificate** opens a print window over the record: the form scan with the values positioned on it and **Print PDF**. The PDF contains only the values and the QR. Any record role can print and reprint — the ZA is not a bottleneck — and every print is recorded. Correct paper alignment with the printer offsets in **Printing** rather than moving each field.
+
+The Zoning Administrator sees the same page as a **calibration edit**: every template box is draggable over the uploaded form (drag the right edge to change width, Shift for 0.1 mm, arrow keys to nudge), while the x/y/width/size inputs still work as an optional way to type exact values. **Save layout** writes one template version per editing session, and **Calibration PDF** prints a sheet drawn from that same saved template with the form scan faintly underneath and the printer offset applied. Encoders, monitoring staff and IT do not see the calibration controls.
 
 **One office-wide template.** Only the Zoning Administrator sees **Printing** in the menu and can move fields, upload a form image or change printer offsets. Those settings are stored once per document type, so an encoder or monitoring staff member who prints a clearance, permit or certificate gets exactly the template the ZA saved — there is no per-user copy to drift.
+
+**Blank paper or pre-printed form.** For LC and ZC the dialog offers **Full certificate (blank paper)** — the complete document from the office Word file — and **Pre-printed form (values only)**, the millimetre overlay. The full-document preview is the actual PDF, so it cannot drift from the printed copy; print at 100%, no fit-to-page. OP keeps the **Print the full certificate on blank paper** tick.
+
+**Full certificate from the office Word files.** The LC is 8.5 × 13 in and the ZC is Letter, with the letterhead area at the top and the city footer at the bottom. The LC prints the applicant/project/location block, lot and area block, Evaluation of Facts (the general ordinance sentence plus the classification's **Evaluation citation**), decision, both conditions lists, signature boxes, O.R. block and QR. The ZC prints the certification paragraphs, issued date, signature boxes, O.R./amount/Certificate No. block and QR. A ZA-uploaded letterhead image replaces the text header; the four logo images from the Word files are not bundled. The LC full certificate cannot print until the ZA records the Granted/Denied decision.
+
+**Changing officers.** Signatories are terms, not template text: **Printing → Signatories** stores each office (Zoning Officer, CPDC, optional Issuing Officer) with a name, position, effective dates and an optional signature image. A certificate resolves each signature box from the date on the certificate itself, so reprints of old certificates keep the officer who was in force then while new certificates pick up the successor. Acting/OIC terms win inside an overlap. A date with no officer in force blocks printing with a message naming the office and date; the ZA may choose a specific term as a recorded override. The two officers named in the Word files are seeded as **draft** terms until the ZA confirms their dates and activates them.
+
+**Page presets and template history.** Printing offers **A4**, **Letter** and **Legal** page sizes, and records a timestamped snapshot of the previous layout before every save (30 kept per module, the latest 20 listed). **Restore** brings an older layout back and is audited. Dragging several boxes then saving records one snapshot, not one per field. A printer can carry a calibration date and note, shown in the print dialog; **Export print log** downloads the print history as Excel.
 
 ### Excel
 
 **Export** writes the original Excel column order plus a `TOTAL COLLECTION` line for LC. ZA exports include the Decision, Remarks and ZA Comment columns; Monitoring's export omits those columns, with or without drafts. Only complete records are exported by default; tick **Include drafts** to add them with a Status column. CSVs include a UTF-8 BOM so Excel opens ₱ and accents correctly.
 
-**Import** is available to **Encoder, Monitoring, and the Zoning Administrator** (Administrator and IT Administrator are strictly excluded to safeguard record confidentiality). The import flow follows a guided 4-step review process:
+**Import** is available to **Encoder, Monitoring, and the Zoning Administrator** (LC, OP and ZC only; monitoring records have no workbook layout) (the Administrator role is strictly excluded to safeguard record confidentiality). The import flow follows a guided 4-step review process:
 
 1. **Choose file and sheet** — Accepts `.xlsx` or `.xlsm` files (up to 15 MB and 5,000 rows). An always-visible banner highlights the target module (e.g. *Importing into Locational Clearance*). The system scans worksheet headers using module-specific fingerprint scoring and automatically selects the matching sheet. If an incorrect worksheet is selected (such as trying to import an Occupancy Permit sheet into Locational Clearance), the server hard-blocks the preview and commit with `422 wrong_sheet`. Re-importing a previously uploaded file triggers an advisory SHA-256 reuse warning.
 2. **Check columns** — Automatically matches spreadsheet columns to database fields. Required columns must be mapped before proceeding. For Encoder and Monitoring users, ZA-only fields (Decision, Remarks, ZA Comment) are withheld from column mapping, preview, and storage.
@@ -165,6 +201,17 @@ On the record page, **Certificate** opens a print window over the record: the fo
 4. **Confirm summary** — Summarizes total rows, drafts, and approved barangays. On confirmation, the entire import commits inside a single database transaction. If any system failure occurs mid-commit, the entire batch rolls back cleanly.
 
 **Import batches and Undo** — Every import is recorded in `import_batches` with the file name, SHA-256 hash, sheet name, user, timestamp, and row counts. Each imported record is linked via `import_batch_id`. Users can view past imports in the **Batch history** tab. An import can be undone by the user who imported it or any Zoning Administrator. Undoing a batch soft-deletes unedited records from that batch while preserving any records that staff have modified since the import.
+
+### Exports
+- **Audit export** — **Export Excel** on the account audit page downloads the full account, password, session and backup audit trail. Only an Administrator or the ZA can export it.
+- **Print log export** — **Export print log** in Printing downloads every print with its record, printer, user, reason and mode.
+
+### Settings: verification, usage and barangay merge
+
+- **QR verification** — choose **Anyone with the link** (default; still rate-limited and noindex) or **Office network only**. This setting overrides the `VERIFY_PUBLIC` environment default and applies to token links immediately.
+- **Scan counts** — the QR history list shows how many times each code has been verified and when it was last scanned.
+- **Classification usage** — the classification table shows how many records use each classification, so inactive entries can be judged before archiving.
+- **Merge barangays** — pick the duplicate and the one to keep, **Preview merge**, then confirm. Every LC and ZC reference moves to the kept barangay, the duplicate is removed, and the merge is audited. A missing preview or confirmation is refused.
 
 ---
 
@@ -181,14 +228,17 @@ The interface is written for staff who are more at home with paper and Excel tha
 - **Session warning** — the last two idle minutes show “You'll be signed out in 1 minute 43 seconds” with a **Stay signed in** button.
 - **Login help** — the password has a show/hide eye, the username can be remembered on that computer, and the page explains that a forgotten password is reset by the Administrator.
 - **Help** — a `?` beside field labels gives an example, and **Help & cheat sheet** in the left menu opens a printable one-page desk guide.
-- **Printing** — each record has **Certificate** to print on the official form, and complete records have **Copy as new** to prefill a fresh record from an old one.
+- **Printing** — each record has **Certificate** to print on the official form.
 
 ## 5. Backups and restore
 
 - The server writes one automatic snapshot per day after 02:00 to `BACKUP_DIR`, keeps `BACKUP_RETENTION` files, and records the daily marker separately from manual backups. A manual backup does **not** satisfy the daily marker.
+- Every snapshot is reopened read-only and checked with SQLite's `PRAGMA integrity_check` before it counts as a backup. The result, and any failure, appears in **Admin home** and **Settings → Database & backups**; a backup older than `BACKUP_MAX_AGE_HOURS` raises a warning there and at startup.
+- `BACKUP_MIRROR_DIR` receives a copy only after the snapshot passes verification, so one copy can live on another drive or a share. A failed mirror copy is shown, never swallowed.
 - **Admin → Backups** lists snapshots, can create one now, and offers **Download backup**. Every backup creation and download is written to the user/system audit log.
-- To restore: stop the server, copy the chosen `zoning-laoag-*.db` over `data/zoning.db`, remove any `zoning.db-wal` and `zoning.db-shm`, then start the server again.
-- Test a restore on a spare PC before relying on it, and keep at least one copy off the server machine.
+- To restore, stop the server and run `npm run restore -- <backup-file>` (add `--yes` for an unattended run). It refuses while the database is open, verifies the file first, keeps a `pre-restore` copy, swaps the file, removes stale WAL files and verifies the result. The manual steps remain: copy the file over `data/zoning.db`, remove `zoning.db-wal`/`zoning.db-shm`, restart.
+- Test a restore on a spare PC before relying on it (see `deploy/README.md`), and keep at least one copy off the server machine.
+- Publishing on the LGU's own domain (HTTPS, reverse proxy, firewall, first sign-in) is covered step by step in `deploy/INSTALL.md`. A scheduled copy of `BACKUP_DIR` to another PC or a synced folder is enough; run `npm run restore -- <copied-file> --yes` on the spare PC occasionally to prove the copy restores.
 
 Data lives in `data/` (database, uploads cache and local backups). Back up that folder or move it with `DB_PATH`/`BACKUP_DIR`.
 
@@ -207,14 +257,16 @@ npm start       # serve API + built client from one port
 - Server: Node + Express + built-in SQLite (WAL). Entry point `server/index.js`.
 - Client: React 18 + Vite + Tailwind. Entry point `client/src/main.jsx`.
 - Validation is shared in `shared/schemas.js`, used by both client and server.
-- API routes: `/api/auth`, `/api/users`, `/api/lookups`, `/api/barangays`, `/api/classifications`, `/api/dashboard`, `/api/verify`, `/api/printing`, `/api/reports`, `/api/review`, `/api/qr`, `/api/admin`, `/api/admin/backups`, `/api/audit`, and `/api/{lc,op,zc}`.
+- API routes: `/api/auth`, `/api/users`, `/api/lookups`, `/api/barangays` (including merge preview/commit), `/api/classifications` (including usage and the Evaluation citation), `/api/dashboard`, `/api/verify`, `/api/verification`, `/api/printing` (layouts, full-certificate documents, letterhead, signatories, preview PDF, calibration, logs), `/api/exports`, `/api/reports`, `/api/review`, `/api/checks`, `/api/za`, `/api/qr`, `/api/admin`, `/api/admin/backups`, `/api/audit`, and `/api/{lc,op,zc,monitoring}`.
 - Numbers use `YYYY-NNN` / `YYYY-ZC-NNN`; older formats (`26-001`, `2026--ZC-43`) are still accepted and matched by search and import.
 
 ### Tests and checks
 
 ```bash
-npm test        # node:test API, RBAC, draft, merge and migration coverage
-npm run build   # production client
+npm test         # node:test API, RBAC, print geometry, draft, merge and migration coverage
+npm run test:e2e # Playwright browser flows (run npx playwright install chromium once)
+npm run build    # production client
+node scripts/loadtest.js http://127.0.0.1:8090 300 15   # smoke load probe (optional LOAD_USERNAME/LOAD_PASSWORD)
 ```
 
 The test runner starts its own server on a random port with a temporary database under `.test-data/` (gitignored) and removes it afterwards. It covers:
@@ -240,8 +292,14 @@ The test runner starts its own server on a random port with a temporary database
 - migration of a populated v1 database through v6 with a pre-migration backup;
 - multiple OR receipts on LC, ZC and OP, legacy OR summary columns, and report totals;
 - token QR verification, revocation, replacement and the legacy id-based link;
-- certificate PDF rendering, the first-print/reprint rules, print logging and calibration;
-- reports totals/export and the review queue's ZA-only decisions.
+- certificate PDF rendering, reprints by every record role, print logging and calibration, plus unit tests for the millimetre-to-point geometry;
+- full LC/ZC certificate documents (one page for the reference content), signatory resolution by certificate date including acting/OIC terms, gap blocking and the ZA-only override, signatory snapshots in the print log, the new ZC certificate fields, and the Evaluation citation;
+- a Playwright suite for encoder reprints, the ZA page-size change, the ZA inbox, the audit chain/session list and verified backups;
+- the ZA inbox aggregation and permission, OP snapshot drift and its ZA-only repair, bulk review validation, password reuse, session revocation, and a corrupt snapshot failing verification;
+- reports totals/export and the review queue's ZA-only decisions;
+- bulk review applying suggestions transactionally, duplicate OR/zero-area/number-format checks, template version restore, QR scan counts and the verification switch, classification usage, barangay merge preview/confirm, Excel exports, full-page certificate mode, and audit-chain tamper detection.
+
+A smoke load probe is available: `node scripts/loadtest.js <url> <requests> <concurrency>` with optional `LOAD_USERNAME`/`LOAD_PASSWORD` to hit `/api/lookups` instead of `/api/health`. It reports throughput, p50/p95 and errors; it is not a capacity certification.
 
 For a manual smoke test, use a scratch database:
 
@@ -255,7 +313,8 @@ DB_PATH=./data/scratch.db PORT=8090 node server/index.js
 
 | Problem | Fix |
 | --- | --- |
-| QR opens `localhost` on a phone | Set `BASE_URL` in `.env` to the LAN address, restart, then reprint the label |
+| QR opens `localhost` on a phone | The code was printed before the server could detect a LAN address. Check the `QR links:` line at startup, confirm the phone is on the office Wi-Fi, then reprint the label. Set `BASE_URL` in `.env` and restart to pin a specific address |
+| QR opens nothing at all on a phone | The phone must be on the same network as the server: a LAN address such as `http://172.16.34.109:8080` only works inside the office Wi-Fi or VPN. Mobile data cannot reach it. If the phone is on the office Wi-Fi, open `http://<LAN address>:8080/api/health` in the phone browser — no answer means the request never arrived: allow the port on this PC (`sudo ufw allow 8080/tcp`; `ufw` deny-incoming is the default on Ubuntu) and check that the Wi-Fi does not isolate clients |
 | Other PCs cannot reach the app | Check `HOST=0.0.0.0`, the firewall rule, and that the server IP has not changed |
 | “Port already in use” | Change `PORT` in `.env`, or stop the other process |
 | Everyone was signed out | Idle timeout is working; increase `SESSION_IDLE_MINUTES` if 30 minutes is too short |
@@ -268,11 +327,12 @@ DB_PATH=./data/scratch.db PORT=8090 node server/index.js
 
 ## 8. Handover notes
 
-1. Zoning Administrators: several users may hold the role; each person selects it when they register and an Administrator or IT Administrator can change it later. No names are hardcoded.
+1. Zoning Administrators: several users may hold the role; each person selects it when they register and an Administrator or Zoning Administrator can change it later. No names are hardcoded.
 2. The ZA-only fields are the LC Decision, LC/ZC Remarks, OP ZA Comment and every QR control. Inspection Remarks is open to all staff. For other roles the ZA-only fields are hidden at the server, not just in the form.
 3. The barangay list ships empty by design. There is no pre-load step: add each barangay the first time it is used on an LC or ZC form, or let an import create it.
-4. The server address is chosen by LGU IT through `BASE_URL`; nothing is hardcoded.
+4. The server address in QR codes is chosen by LGU IT through `BASE_URL`; when it is blank the server uses its own LAN address, and the `QR links:` startup line shows the result.
 5. Use individual accounts only — no shared logins — so the audit trail stays meaningful.
+6. For a plain-language, step-by-step walkthrough of installing on one office PC, configuring backups, and enabling free remote access, see [Local Deployment and Remote Access Guide](docs/LOCAL-DEPLOYMENT-GUIDE.md).
 
 ---
 

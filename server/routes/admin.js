@@ -2,10 +2,11 @@ import express from 'express'
 import { db, getSetting } from '../db.js'
 import { config } from '../config.js'
 import { requireAuth, requireRole } from '../auth.js'
+import { backupHealth } from '../backup.js'
 import { wrap } from '../util.js'
 
 const router = express.Router()
-router.use(requireAuth, requireRole('admin', 'it_admin'))
+router.use(requireAuth, requireRole('admin', 'za'))
 
 router.get(
   '/overview',
@@ -27,6 +28,8 @@ router.get(
       lastDailyBackup: getSetting('last_daily_backup'),
       version: config.version,
       backupFolder: config.backupDir,
+      backupMirrorFolder: config.backupMirrorDir || null,
+      backupHealth: backupHealth(),
     })
   }),
 )

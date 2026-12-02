@@ -23,7 +23,7 @@ export function ChangePasswordForm({ onSuccess }) {
     event.preventDefault()
     const next = {}
     if (!form.currentPassword) next.currentPassword = 'Enter your current password.'
-    if (form.newPassword.length < 8) next.newPassword = 'Use at least 8 characters.'
+    if (form.newPassword.length < 12) next.newPassword = 'Use at least 12 characters.'
     if (form.confirm !== form.newPassword) next.confirm = 'Passwords do not match.'
     setErrors(next)
     setError('')
@@ -59,7 +59,7 @@ export function ChangePasswordForm({ onSuccess }) {
           onChange={change('currentPassword')}
         />
       </Field>
-      <Field label="New password" htmlFor="new-password" required error={errors.newPassword} hint="At least 8 characters.">
+      <Field label="New password" htmlFor="new-password" required error={errors.newPassword} hint="At least 12 characters.">
         <Input
           id="new-password"
           type="password"

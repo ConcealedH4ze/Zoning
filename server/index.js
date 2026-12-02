@@ -3,11 +3,11 @@ import os from 'node:os'
 import path from 'node:path'
 import express from 'express'
 import cookieParser from 'cookie-parser'
-import { config, isPrivateAddress } from './config.js'
+import { config, isPrivateAddress, lanAddress, qrBaseUrl } from './config.js'
 import { db } from './db.js'
 import { cleanupSessions } from './auth.js'
 import { cleanupImports } from './excel.js'
-import { startBackupScheduler } from './backup.js'
+import { backupHealth, startBackupScheduler } from './backup.js'
 import { HttpError, wrap } from './util.js'
 import accounts from './routes/accounts.js'
 import users from './routes/users.js'
@@ -18,11 +18,15 @@ import audit from './routes/audit.js'
 import verify from './routes/verify.js'
 import backups from './routes/backups.js'
 import printing from './routes/printing.js'
+import signatories from './routes/signatories.js'
 import reports from './routes/reports.js'
 import review from './routes/review.js'
+import checks from './routes/checks.js'
+import za from './routes/za.js'
 import qr from './routes/qr.js'
 import find from './routes/find.js'
 import assets from './routes/assets.js'
+import exportsRoutes from './routes/exports.js'
 import { recordRoutes } from './routes/records.js'
 
 const app = express()
@@ -43,8 +47,52 @@ app.use((req, res, next) => {
 app.use(express.json({ limit: '2mb' }))
 app.use(cookieParser())
 
+// A browser sends Origin on state-changing requests. Refuse writes that a
+// page on another site initiated, without breaking curl or LAN tools (no Origin).
+if (process.env.ENFORCE_ORIGIN !== '0') {
+  app.use('/api', (req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next()
+    const origin = req.get('origin')
+    if (!origin) return next()
+    let host = ''
+    let originName = ''
+    try {
+      const parsed = new URL(origin)
+      host = parsed.host
+      originName = parsed.hostname
+    } catch {
+      host = ''
+    }
+    const loopback = (name) => name === 'localhost' || name === '127.0.0.1' || name === '::1'
+    const targetName = String(req.get('host') || '').replace(/:\d+$/, '')
+    // In development Vite proxies /api from another loopback port, so the two
+    // loopback names may differ. A non-loopback Origin is still refused.
+    const localDevelopment = loopback(originName) && loopback(targetName)
+    if (!host || (host !== req.get('host') && !localDevelopment)) {
+      return next(new HttpError(403, 'Requests from another site are not allowed.', { code: 'bad_origin' }))
+    }
+    next()
+  })
+}
+
 app.get('/api/health', (req, res) => {
-  res.json({ ok: true, app: 'OCPDC Zoning', time: new Date().toISOString() })
+  let dbSizeBytes = null
+  try {
+    dbSizeBytes = fs.statSync(config.dbPath).size
+  } catch {
+    /* the database file is created on first use */
+  }
+  const backup = backupHealth()
+  res.json({
+    ok: true,
+    app: 'OCPDC Zoning',
+    time: new Date().toISOString(),
+    uptimeSeconds: Math.round(process.uptime()),
+    dbSizeBytes,
+    // Publicly readable, so no paths or error text: just whether backups are healthy.
+    backupOk: !backup.stale && !backup.error && !backup.mirrorError,
+    backupAgeHours: backup.ageHours,
+  })
 })
 
 app.use('/api/auth', accounts)
@@ -56,14 +104,19 @@ app.use('/api/admin/backups', backups)
 app.use('/api/audit', audit)
 app.use('/api/verify', verify)
 app.use('/api/printing', printing)
+app.use('/api/signatories', signatories)
 app.use('/api/reports', reports)
 app.use('/api/review', review)
+app.use('/api/checks', checks)
+app.use('/api/za', za)
 app.use('/api/qr', qr)
 app.use('/api/assets', assets)
+app.use('/api', exportsRoutes)
 app.use('/api', find)
 app.use('/api/lc', recordRoutes('lc'))
 app.use('/api/op', recordRoutes('op'))
 app.use('/api/zc', recordRoutes('zc'))
+app.use('/api/monitoring', recordRoutes('monitoring'))
 
 app.get(
   '/q/:code',
@@ -151,17 +204,65 @@ startBackupScheduler({
   error: (...args) => console.error(...args),
 })
 
-const server = app.listen(config.port, config.host, () => {
-  console.log(`\nOCPDC Zoning — City of Laoag`)
-  console.log(`  Local:   http://localhost:${config.port}`)
+function lanAddresses() {
+  const addresses = []
   for (const entries of Object.values(os.networkInterfaces())) {
     for (const entry of entries || []) {
-      if (entry.family === 'IPv4' && !entry.internal) console.log(`  Network: http://${entry.address}:${config.port}`)
+      if (entry.family === 'IPv4' && !entry.internal) addresses.push(entry.address)
     }
   }
-  if (config.baseUrl) console.log(`  BASE_URL: ${config.baseUrl} (used in QR codes)`)
+  return addresses
+}
+
+function preflight() {
+  const problems = []
+  if (!config.baseUrl) {
+    if (!lanAddress()) {
+      problems.push('No LAN address was found: QR codes will contain localhost and will not open on a phone. Set BASE_URL.')
+    }
+  } else {
+    try {
+      const host = new URL(config.baseUrl).hostname
+      const known = ['localhost', '127.0.0.1', ...lanAddresses()]
+      if (!known.includes(host)) problems.push(`BASE_URL host ${host} is not an address of this computer (${known.join(', ')}).`)
+    } catch {
+      problems.push('BASE_URL is not a valid URL.')
+    }
+  }
+  for (const [label, dir] of [
+    ['Data', config.dataDir],
+    ['Backup', config.backupDir],
+    ['Mirror', config.backupMirrorDir],
+  ]) {
+    if (!dir) continue
+    try {
+      fs.accessSync(dir, fs.constants.W_OK)
+    } catch {
+      problems.push(`${label} folder is not writable: ${dir}`)
+    }
+  }
+  const health = backupHealth()
+  if (health.stale) problems.push('No verified backup is recent. Check Settings → Database & backups.')
+  if (health.mirrorError) problems.push(`The backup mirror copy failed: ${health.mirrorError}`)
+  return problems
+}
+
+const server = app.listen(config.port, config.host, () => {
+  const addresses = lanAddresses()
+  console.log(`\nOCPDC Zoning — City of Laoag`)
+  console.log(`  Local:   http://localhost:${config.port}`)
+  for (const address of addresses) console.log(`  Network: http://${address}:${config.port}`)
+  console.log(`  QR links: ${qrBaseUrl()}${config.baseUrl ? ' (BASE_URL)' : ' (detected address; set BASE_URL to change it)'}`)
   console.log(`  Database: ${config.dbPath}`)
-  console.log(`  Backups:  ${config.backupDir}\n`)
+  console.log(`  Backups:  ${config.backupDir}${config.backupMirrorDir ? ` (mirror ${config.backupMirrorDir})` : ''}`)
+  const problems = preflight()
+  if (problems.length) {
+    console.warn('\nStartup checks need attention:')
+    for (const problem of problems) console.warn(`  - ${problem}`)
+    console.warn('')
+  } else {
+    console.log('  Startup checks: ok\n')
+  }
 })
 
 const shutdown = () => {

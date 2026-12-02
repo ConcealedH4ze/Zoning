@@ -1,0 +1,16 @@
+[Unit]
+Description=OCPDC Zoning (City of Laoag)
+After=network.target
+
+[Service]
+Type=simple
+User=zoning
+WorkingDirectory=/opt/zoning
+ExecStart=/usr/bin/node server/index.js
+Restart=always
+RestartSec=5
+Environment=NODE_ENV=production
+# Keep secrets and paths in /opt/zoning/.env (dotenv reads it automatically).
+
+[Install]
+WantedBy=multi-user.target

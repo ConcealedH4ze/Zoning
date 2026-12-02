@@ -37,6 +37,62 @@ function StatCard({ label, value, hint, icon: Icon, to, accent = false }) {
   )
 }
 
+function CollectionCard({ month, total, byModule, active, onSelect }) {
+  const options = [
+    { key: 'all', label: 'All' },
+    ...MODULE_LIST.map((module) => ({ key: module.key, label: module.short })),
+  ]
+  const value = active === 'all' ? total : byModule[active] ?? 0
+  const activeModule = active === 'all' ? null : MODULE_BY_KEY[active]
+  const hint = activeModule
+    ? `${activeModule.plural} · ${monthLabel(month) || 'This month'}`
+    : `${monthLabel(month) || 'This month'} · All modules`
+
+  return (
+    <div className="card flex flex-col justify-between bg-[var(--accent-soft)] p-4">
+      <div className="flex items-start justify-between gap-2">
+        <span className="text-[12.5px] font-medium text-[var(--ink-2)]">Collection this month</span>
+        <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-[var(--surface-2)] text-[var(--ink-3)]">
+          <Wallet size={15} strokeWidth={1.8} />
+        </span>
+      </div>
+      <p className="mt-3 text-[27px] font-semibold leading-none tracking-[-0.03em] tabular-nums text-[var(--ink)]">
+        {value === null ? '—' : formatMoney(value)}
+      </p>
+      <div className="mt-2.5 flex flex-wrap items-center gap-1" role="group" aria-label="Filter monthly collection by module">
+        {options.map((option) => {
+          const selected = active === option.key
+          return (
+            <button
+              key={option.key}
+              type="button"
+              aria-pressed={selected}
+              onClick={() => onSelect(option.key)}
+              className={`rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                selected
+                  ? 'bg-[var(--accent)] text-white'
+                  : 'bg-[var(--surface)] text-[var(--ink-2)] hover:text-[var(--ink)]'
+              }`}
+            >
+              {option.label}
+            </button>
+          )
+        })}
+      </div>
+      <p className="mt-2 text-[12px] text-[var(--ink-3)]">{hint}</p>
+      {active === 'all' && value !== null ? (
+        <div className="mt-2 flex flex-wrap gap-x-2.5 gap-y-0.5 border-t border-[var(--border)] pt-2 text-[11.5px] tabular-nums text-[var(--ink-2)]">
+          {MODULE_LIST.map((module) => (
+            <span key={module.key}>
+              <span className="text-[var(--ink-3)]">{module.short}</span> {formatMoney(byModule[module.key] ?? 0)}
+            </span>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 function SkeletonCard() {
   return (
     <div className="card space-y-3 p-4">
@@ -56,6 +112,7 @@ export default function Dashboard() {
   // The office rarely needs all three registries on screen at once, so the
   // dashboard can be narrowed to the modules a person actually works with.
   const [shown, setShown] = useState(ALL_MODULES)
+  const [collectionScope, setCollectionScope] = useState('all')
 
   useEffect(() => {
     let alive = true
@@ -92,6 +149,14 @@ export default function Dashboard() {
         data.decisions.awaitingDecision === 1 ? '' : 's'
       } waiting for your decision`,
       to: '/lc?view=awaiting',
+    })
+  }
+  if (canViewZa && data?.decisions?.consistency > 0) {
+    const notes = data.decisions.consistency
+    todoRows.push({
+      key: 'consistency',
+      text: `${notes} consistency note${notes === 1 ? '' : 's'} to check in the ZA inbox`,
+      to: '/za',
     })
   }
   for (const module of MODULE_LIST) {
@@ -212,13 +277,13 @@ export default function Dashboard() {
                 to={module.path}
               />
             ))}
-            {shown.lc ? (
-              <StatCard
-                label="Collection this month"
-                value={data ? formatMoney(data.monthCollection) : '—'}
-                hint={monthLabel(data?.month) || 'Locational clearances'}
-                icon={Wallet}
-                accent
+            {!noneSelected ? (
+              <CollectionCard
+                month={data?.month}
+                total={data ? data.monthCollection : null}
+                byModule={data?.monthCollections || { lc: 0, op: 0, zc: 0 }}
+                active={collectionScope}
+                onSelect={setCollectionScope}
               />
             ) : null}
             {noneSelected ? (
@@ -232,6 +297,68 @@ export default function Dashboard() {
           </>
         )}
       </div>
+
+      {data?.monitoring ? (
+        <SectionCard
+          title="Monitoring work"
+          description="Compliance inspections and open follow-ups"
+          className="mt-4"
+          actions={
+            <Link to="/monitoring?view=followup" className="text-[13px] font-medium text-[var(--accent)] hover:underline">
+              Open follow-ups →
+            </Link>
+          }
+        >
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <Link
+              to="/monitoring?view=followup"
+              className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3 transition-colors hover:border-[var(--border-strong)]"
+            >
+              <p className="text-[12px] text-[var(--ink-3)]">Open follow-ups</p>
+              <p className="mt-1 text-[22px] font-semibold tabular-nums text-[var(--ink)]">
+                {data.monitoring.openFollowUps}
+              </p>
+              <p className="mt-0.5 text-[11.5px] text-[var(--ink-3)]">
+                {data.monitoring.dueToday} due today
+              </p>
+            </Link>
+            <Link
+              to="/monitoring?view=overdue"
+              className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3 transition-colors hover:border-[var(--border-strong)]"
+            >
+              <p className="text-[12px] text-[var(--ink-3)]">Overdue</p>
+              <p
+                className={`mt-1 text-[22px] font-semibold tabular-nums ${
+                  data.monitoring.overdue > 0 ? 'text-[var(--danger)]' : 'text-[var(--ink)]'
+                }`}
+              >
+                {data.monitoring.overdue}
+              </p>
+              <p className="mt-0.5 text-[11.5px] text-[var(--ink-3)]">Past follow-up date</p>
+            </Link>
+            <Link
+              to="/monitoring?view=noncompliant"
+              className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3 transition-colors hover:border-[var(--border-strong)]"
+            >
+              <p className="text-[12px] text-[var(--ink-3)]">Non-compliant open</p>
+              <p className="mt-1 text-[22px] font-semibold tabular-nums text-[var(--ink)]">
+                {data.monitoring.nonCompliantOpen}
+              </p>
+              <p className="mt-0.5 text-[11.5px] text-[var(--ink-3)]">Not yet resolved or closed</p>
+            </Link>
+            <Link
+              to="/monitoring"
+              className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3 transition-colors hover:border-[var(--border-strong)]"
+            >
+              <p className="text-[12px] text-[var(--ink-3)]">My open follow-ups</p>
+              <p className="mt-1 text-[22px] font-semibold tabular-nums text-[var(--ink)]">
+                {data.monitoring.myOpen}
+              </p>
+              <p className="mt-0.5 text-[11.5px] text-[var(--ink-3)]">Assigned to you</p>
+            </Link>
+          </div>
+        </SectionCard>
+      ) : null}
 
       {data ? (
         <div className="mt-4 grid gap-4 lg:grid-cols-2">
@@ -395,7 +522,7 @@ export default function Dashboard() {
                     ? 'Start with a Locational Clearance.'
                     : 'Turn on another module above to see its latest records.'}
                 </p>
-                {data.recent.length === 0 ? (
+                {data.recent.length === 0 && permissions?.canEditRecords ? (
                   <Link to="/lc/new" className="btn btn-secondary btn-sm mt-4">
                     <Plus size={13} /> New record
                   </Link>

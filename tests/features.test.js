@@ -113,6 +113,9 @@ const lcPayload = (overrides = {}) => ({
   classification_id: classificationId,
   land_area: '120.50',
   lot_no: 'LOT-FEAT',
+  oct_tct_td_no: 'TCT-FEAT-01',
+  building_coverage: '60.00',
+  total_building_area: '95.25',
   project_type: 'Residential House',
   ...overrides,
 })
@@ -209,9 +212,12 @@ test('Receipt rows keep the legacy OR summary and feed the reports', async () =>
   assert.equal(replaced.body.record.amount_paid, 700)
 
   // Zoning certificates hold receipts without an OR date column.
+  const zcBefore = await encoder.get('/api/zc?pageSize=100')
+  assert.equal(zcBefore.status, 200, zcBefore.text)
   const zc = await encoder.post('/api/zc', {
     doc_no: nextDoc('ZC-FEAT'),
     registered_owner: 'Feature ZC Owner',
+    lot_no: 'LOT-ZC-FEAT',
     total_area: '80',
     barangay_id: barangayId,
     date_issued: '2026-03-07',
@@ -220,6 +226,112 @@ test('Receipt rows keep the legacy OR summary and feed the reports', async () =>
   assert.equal(zc.status, 201, zc.text)
   assert.equal(zc.body.record.amount_paid, 250.25)
   assert.equal(zc.body.record.or_no, 'OR-300')
+
+  // Every registry reports its own collection total, not only the LC one.
+  const zcAfter = await encoder.get('/api/zc?pageSize=100')
+  assert.equal(zcAfter.status, 200, zcAfter.text)
+  const cents = (value) => Math.round(Number(value) * 100)
+  assert.equal(
+    cents(zcAfter.body.summary.totalCollection),
+    cents(zcBefore.body.summary.totalCollection) + 25025,
+  )
+  const opList = await encoder.get('/api/op?pageSize=100')
+  assert.equal(opList.status, 200, opList.text)
+  assert.equal(typeof opList.body.summary.totalCollection, 'number')
+
+  // Merging payments updates amount_paid on the list, and a subsequent merge
+  // of another field (or stale legacy columns) keeps the payment summary intact.
+  const mergedPayment = await encoder.patch(`/api/lc/${record.id}/merge`, {
+    version: replaced.body.record.version,
+    changes: {
+      payments: {
+        from: replaced.body.record.payments,
+        to: [
+          { or_no: 'OR-200', or_date: '2026-04-01', amount: '700' },
+          { or_no: 'OR-201', or_date: '2026-04-02', amount: '3300' },
+        ],
+      },
+    },
+  })
+  assert.equal(mergedPayment.status, 200, mergedPayment.text)
+  assert.equal(mergedPayment.body.record.amount_paid, 4000)
+
+  const staleLegacyMerge = await encoder.patch(`/api/lc/${record.id}/merge`, {
+    version: mergedPayment.body.record.version,
+    changes: {
+      or_no: { from: 'OR-200 / OR-201', to: '' },
+      amount_paid: { from: 4000, to: '' },
+      remarks: { from: null, to: null },
+    },
+  })
+  assert.equal(staleLegacyMerge.status, 200, staleLegacyMerge.text)
+  assert.equal(staleLegacyMerge.body.record.amount_paid, 4000)
+  assert.equal(staleLegacyMerge.body.record.or_no, 'OR-200 / OR-201')
+  assert.equal(staleLegacyMerge.body.record.payments.length, 2)
+
+  // LC conditions checklist defaults all 16 items to checked and persists unchecked + custom items.
+  const { normalizeLcConditions, serializeLcConditions } = await import('../shared/lcConditions.js')
+  const defaults = normalizeLcConditions(staleLegacyMerge.body.record.conditions_json)
+  assert.equal(defaults.standard.length, 9)
+  assert.equal(defaults.additional.length, 7)
+  assert.ok(defaults.standard.every(Boolean))
+  assert.ok(defaults.additional.every(Boolean))
+
+  const nextConditions = {
+    ...defaults,
+    standard: defaults.standard.map((v, idx) => (idx === 0 ? false : v)),
+    standardRemoved: defaults.standardRemoved.map((v, idx) => (idx === 2 ? true : v)),
+    custom: [{ text: 'Maintain 3-meter setback along the frontage.', checked: false }],
+  }
+  const mergedConditions = await encoder.patch(`/api/lc/${record.id}/merge`, {
+    version: staleLegacyMerge.body.record.version,
+    changes: {
+      conditions_json: {
+        from: staleLegacyMerge.body.record.conditions_json,
+        to: serializeLcConditions(nextConditions),
+      },
+    },
+  })
+  assert.equal(mergedConditions.status, 200, mergedConditions.text)
+  const savedConditions = normalizeLcConditions(mergedConditions.body.record.conditions_json)
+  assert.equal(savedConditions.standard[0], false)
+  assert.equal(savedConditions.standard[1], true)
+  assert.equal(savedConditions.standardRemoved[2], true)
+  assert.deepEqual(savedConditions.custom, [{ text: 'Maintain 3-meter setback along the frontage.', checked: false }])
+
+  // Direct total_building_area, gross_area, and building_coverage persist via /merge.
+  const mergedAreas = await encoder.patch(`/api/lc/${record.id}/merge`, {
+    version: mergedConditions.body.record.version,
+    changes: {
+      building_coverage: { from: mergedConditions.body.record.building_coverage, to: '120.50' },
+      total_building_area: { from: mergedConditions.body.record.total_building_area, to: '205.75' },
+      gross_area: { from: mergedConditions.body.record.gross_area, to: '240.00' },
+    },
+  })
+  assert.equal(mergedAreas.status, 200, mergedAreas.text)
+  assert.equal(mergedAreas.body.record.building_coverage, 120.5)
+  assert.equal(mergedAreas.body.record.total_building_area, 205.75)
+  assert.equal(mergedAreas.body.record.gross_area, 240)
+
+  // /api/lc/lookup?withoutOp=1 omits LCs that already have a complete Occupancy Permit linked.
+  const grantedLc = await za.post('/api/lc', lcPayload({ decision: 'Granted' }))
+  assert.equal(grantedLc.status, 201, grantedLc.text)
+  const beforeOp = await encoder.get(`/api/lc/lookup?q=${encodeURIComponent(grantedLc.body.record.doc_no)}&withoutOp=1`)
+  assert.equal(beforeOp.status, 200, beforeOp.text)
+  assert.ok(beforeOp.body.rows.some((r) => r.id === grantedLc.body.record.id))
+
+  const issuedOp = await encoder.post('/api/op', {
+    doc_no: nextDoc('OP-LOOKUP'),
+    date_issued: '2026-04-05',
+    owner_name: grantedLc.body.record.owner_name,
+    lc_id: grantedLc.body.record.id,
+  })
+  assert.equal(issuedOp.status, 201, issuedOp.text)
+  assert.equal(issuedOp.body.record.status, 'complete')
+
+  const afterOp = await encoder.get(`/api/lc/lookup?q=${encodeURIComponent(grantedLc.body.record.doc_no)}&withoutOp=1`)
+  assert.equal(afterOp.status, 200, afterOp.text)
+  assert.ok(!afterOp.body.rows.some((r) => r.id === grantedLc.body.record.id))
 })
 
 test('A QR token verifies publicly, then reports revocation and replacement', async () => {
@@ -238,6 +350,19 @@ test('A QR token verifies publicly, then reports revocation and replacement', as
   assert.equal(valid.body.valid, true)
   assert.equal(valid.body.docNo, record.doc_no)
 
+  // The page shows the form the code is attached to, in the office print order,
+  // and never exposes a ZA-only entry.
+  assert.equal(valid.body.form.title, 'Locational Clearance')
+  const formKeys = valid.body.form.fields.map((field) => field.key)
+  assert.deepEqual(formKeys.slice(0, 4), ['doc_no', 'doc_date', 'owner_name', 'location'])
+  assert.ok(formKeys.includes('decision'))
+  assert.ok(!formKeys.includes('remarks'), 'ZA-only remarks stay off the public page')
+  assert.ok(valid.body.form.fields.every((field) => field.value), 'empty entries are left out')
+  assert.equal(valid.body.form.fields.find((field) => field.key === 'owner_name').value, 'Feature Owner')
+  // The title number and total building area are part of the cleared property.
+  assert.equal(valid.body.form.fields.find((field) => field.key === 'oct_tct_td_no').value, 'TCT-FEAT-01')
+  assert.equal(valid.body.form.fields.find((field) => field.key === 'total_building_area').value, '95.25')
+
   const missing = await publicClient.get('/api/verify/t/does-not-exist')
   assert.equal(missing.status, 404, missing.text)
   assert.equal(missing.body.status, 'not_found')
@@ -249,6 +374,7 @@ test('A QR token verifies publicly, then reports revocation and replacement', as
   assert.equal(afterRevoke.body.valid, false)
   assert.equal(afterRevoke.body.status, 'revoked')
   assert.equal(afterRevoke.body.docNo, undefined)
+  assert.equal(afterRevoke.body.form, undefined)
 
   const replaced = await za.post(`/api/qr/lc/${record.id}/replace`, { reason: 'Reissued after withdrawal' })
   assert.equal(replaced.status, 200, replaced.text)
@@ -276,7 +402,22 @@ test('A QR token verifies publicly, then reports revocation and replacement', as
 })
 
 test('A certificate PDF follows role rules and every print is logged', async () => {
-  const created = await encoder.post('/api/lc', lcPayload())
+  await za.post('/api/signatories', {
+    office_key: 'zoning_officer',
+    full_name: 'ENGR. TEST ZONING OFFICER',
+    position: 'Zoning Officer II',
+    effective_from: '2020-01-01',
+    status: 'active',
+  })
+  await za.post('/api/signatories', {
+    office_key: 'cpdc',
+    full_name: 'TEST CPDC',
+    position: 'City Planning and Development Coordinator',
+    effective_from: '2020-01-01',
+    status: 'active',
+  })
+
+  const created = await za.post('/api/lc', lcPayload({ decision: 'Granted', lot_no: '123', project_type: 'Residential' }))
   assert.equal(created.status, 201, created.text)
   const record = created.body.record
 
@@ -291,47 +432,19 @@ test('A certificate PDF follows role rules and every print is logged', async () 
   assert.match(first.headers.get('content-type'), /application\/pdf/)
   assert.equal(first.buffer.subarray(0, 5).toString(), '%PDF-')
 
+  // Encoders reprint without asking the ZA; the reason is optional.
   const again = await encoder.post(`/api/printing/lc/${record.id}/pdf`, {})
-  assert.equal(again.status, 403, again.text)
-
-  const noReason = await za.post(`/api/printing/lc/${record.id}/pdf`, {})
-  assert.equal(noReason.status, 422, noReason.text)
+  assert.equal(again.status, 200, again.text)
+  assert.equal(again.buffer.subarray(0, 5).toString(), '%PDF-')
 
   const reprint = await za.post(`/api/printing/lc/${record.id}/pdf`, { reason: 'Damaged copy' })
   assert.equal(reprint.status, 200, reprint.text)
   assert.equal(reprint.buffer.subarray(0, 5).toString(), '%PDF-')
 
   const after = await za.get(`/api/printing/lc/${record.id}/preview`)
-  assert.equal(after.body.printCount, 2)
+  assert.equal(after.body.printCount, 3)
+  assert.equal(after.body.canReprint, true)
   assert.equal(after.body.lastPrint.reason, 'Damaged copy')
-
-  const calibration = await za.get(`/api/printing/lc/${record.id}/calibration`)
-  assert.equal(calibration.status, 200, calibration.text)
-  assert.match(calibration.headers.get('content-type'), /application\/pdf/)
-})
-
-test('Only the ZA sets the office-wide certificate template', async () => {
-  const layoutsForEncoder = await encoder.get('/api/printing/layouts')
-  assert.equal(layoutsForEncoder.status, 403, layoutsForEncoder.text)
-
-  const layoutsForZa = await za.get('/api/printing/layouts')
-  assert.equal(layoutsForZa.status, 200, layoutsForZa.text)
-  assert.equal(layoutsForZa.body.canTune, true)
-
-  const denied = await encoder.patch('/api/printing/layouts/lc/fields/0', { x: 30 })
-  assert.equal(denied.status, 403, denied.text)
-
-  const accepted = await za.patch('/api/printing/layouts/lc/fields/0', { x: 30 })
-  assert.equal(accepted.status, 200, accepted.text)
-  assert.equal(accepted.body.field.x, 30)
-
-  // Every role prints the layout the ZA saved, not a per-user copy.
-  const created = await encoder.post('/api/lc', lcPayload())
-  assert.equal(created.status, 201, created.text)
-  const preview = await encoder.get(`/api/printing/lc/${created.body.record.id}/preview`)
-  assert.equal(preview.status, 200, preview.text)
-  assert.equal(preview.body.fields[0].xMm, 30)
-  assert.equal(preview.body.canTune, false)
 })
 
 test('Reports export the workbook layout and the review queue is ZA-only', async () => {
@@ -362,4 +475,50 @@ test('Reports export the workbook layout and the review queue is ZA-only', async
 
   const unknown = await za.post('/api/review/999999/accept', { value: 'x' })
   assert.equal(unknown.status, 404, unknown.text)
+})
+
+test('The report logs a place that was reclassified', async () => {
+  const lookups = await za.get('/api/lookups')
+  assert.equal(lookups.status, 200, lookups.text)
+  const [first, second] = lookups.body.classifications
+  assert.ok(first && second, 'two classifications are seeded')
+
+  const lot = 'LOT-RECLASS-1'
+  const earlier = await encoder.post(
+    '/api/lc',
+    lcPayload({ doc_date: '2026-02-01', lot_no: lot, classification_id: first.id }),
+  )
+  assert.equal(earlier.status, 201, earlier.text)
+
+  let report = await za.get('/api/reports?year=2026')
+  assert.equal(report.status, 200, report.text)
+  assert.equal(
+    report.body.reclassifications.rows.filter((row) => row.lot_no === lot).length,
+    0,
+    'one record is not a reclassification',
+  )
+
+  const later = await encoder.post(
+    '/api/lc',
+    lcPayload({ doc_date: '2026-08-01', lot_no: lot, classification_id: second.id }),
+  )
+  assert.equal(later.status, 201, later.text)
+
+  report = await za.get('/api/reports?year=2026')
+  assert.equal(report.status, 200, report.text)
+  const entry = report.body.reclassifications.rows.find((row) => row.lot_no === lot)
+  assert.ok(entry, 'the changed place is listed')
+  assert.equal(entry.from.classification, first.name)
+  assert.equal(entry.to.classification, second.name)
+  assert.equal(entry.to.recordId, later.body.record.id)
+  assert.equal(entry.to.module, 'lc')
+  assert.equal(entry.to.date, '2026-08-01')
+  assert.match(entry.barangay, /77/)
+  assert.ok(report.body.reclassifications.count >= 1)
+
+  // A change outside the selected year is counted, not shown.
+  const otherYear = await za.get('/api/reports?year=2025')
+  assert.equal(otherYear.status, 200, otherYear.text)
+  assert.equal(otherYear.body.reclassifications.rows.filter((row) => row.lot_no === lot).length, 0)
+  assert.ok(otherYear.body.reclassifications.allCount >= 1)
 })

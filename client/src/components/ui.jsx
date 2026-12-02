@@ -133,8 +133,8 @@ export function Badge({ tone = 'neutral', children, className = '' }) {
 }
 
 export function StatusBadge({ status, label }) {
-  if (status === 'Granted') return <Badge tone="granted">Granted</Badge>
-  if (status === 'Denied') return <Badge tone="denied">Denied</Badge>
+  if (status === 'Granted' || status === 'Compliant') return <Badge tone="granted">{label || status}</Badge>
+  if (status === 'Denied' || status === 'Non-compliant') return <Badge tone="denied">{label || status}</Badge>
   if (status === 'Pending') return <Badge tone="warn">Pending</Badge>
   if (status === 'Disabled') return <Badge tone="neutral">Disabled</Badge>
   if (status === 'Active') return <Badge tone="granted">Active</Badge>
@@ -143,12 +143,12 @@ export function StatusBadge({ status, label }) {
     return <Badge tone={label?.toLowerCase().includes('submit') ? 'accent' : 'warn'}>{label || 'Draft'}</Badge>
   }
   if (status === 'Complete' || status === 'complete') return <Badge tone="granted">{label || 'Complete'}</Badge>
-  return <Badge tone="neutral">{status}</Badge>
+  return <Badge tone="neutral">{label || status || '—'}</Badge>
 }
 
 export function PageHeader({ eyebrow, title, description, actions }) {
   return (
-    <div className="page-in mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+    <div className="page-in relative z-20 mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
       <div className="min-w-0">
         {eyebrow ? (
           <p className="mb-1 text-[11.5px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-3)]">{eyebrow}</p>

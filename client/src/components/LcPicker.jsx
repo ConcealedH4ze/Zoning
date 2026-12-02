@@ -4,7 +4,7 @@ import { api } from '../lib/api.js'
 import { cx, formatDate } from '../lib/format.js'
 import { StatusBadge } from './ui.jsx'
 
-export default function LcPicker({ value, lcNo, onSelect, onClear, error }) {
+export default function LcPicker({ value, lcNo, onSelect, onClear, error, date }) {
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState(false)
   const [items, setItems] = useState([])
@@ -26,7 +26,10 @@ export default function LcPicker({ value, lcNo, onSelect, onClear, error }) {
     setLoading(true)
     const timer = setTimeout(async () => {
       try {
-        const data = await api.get(`/lc/lookup?q=${encodeURIComponent(query)}`, { signal: controller.signal })
+        const opDate = date ? `&op_date=${encodeURIComponent(date)}` : ''
+        const data = await api.get(`/lc/lookup?q=${encodeURIComponent(query)}&withoutOp=1${opDate}`, {
+          signal: controller.signal,
+        })
         setItems(data.rows)
         setActive(0)
       } catch (requestError) {
@@ -39,9 +42,10 @@ export default function LcPicker({ value, lcNo, onSelect, onClear, error }) {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [query, open])
+  }, [query, open, date])
 
   const choose = (row) => {
+    if (row.linkable === false) return
     onSelect(row)
     setOpen(false)
     setQuery('')
@@ -128,20 +132,26 @@ export default function LcPicker({ value, lcNo, onSelect, onClear, error }) {
                 type="button"
                 role="option"
                 aria-selected={index === active}
+                aria-disabled={row.linkable === false}
+                disabled={row.linkable === false}
                 onMouseEnter={() => setActive(index)}
                 onClick={() => choose(row)}
                 className={cx(
                   'flex w-full flex-col gap-0.5 px-3 py-2 text-left',
                   index === active && 'bg-[var(--surface-2)]',
+                  row.linkable === false && 'cursor-not-allowed opacity-60',
                 )}
               >
                 <span className="flex items-center gap-2">
                   <span className="text-[13.5px] font-medium text-[var(--ink)]">{row.doc_no}</span>
-                  <StatusBadge status={row.decision} />
+                  <StatusBadge status={row.decision_state || row.decision} />
                 </span>
                 <span className="truncate text-[12.5px] text-[var(--ink-3)]">
                   {row.owner_name} · {formatDate(row.doc_date)}
                 </span>
+                {row.linkable === false && row.link_reason ? (
+                  <span className="text-[12px] leading-snug text-[var(--danger)]">{row.link_reason}</span>
+                ) : null}
               </button>
             ))
           )}

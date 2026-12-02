@@ -9,7 +9,7 @@ import { HttpError, parseId, wrap } from '../util.js'
 const router = express.Router()
 router.use(requireAuth, requireRecordAccess)
 
-const MODULES = ['lc', 'zc', 'op']
+const MODULES = ['lc', 'zc', 'op', 'monitoring']
 
 function moduleOf(value) {
   if (!MODULES.includes(value)) throw new HttpError(404, 'Unknown record type.')
@@ -115,11 +115,12 @@ router.get(
     const rows = db
       .prepare(
         `SELECT t.token, t.module, t.record_id,
-                COALESCE(l.doc_no, o.doc_no, z.doc_no) AS doc_no
+                COALESCE(l.doc_no, o.doc_no, z.doc_no, m.business_name) AS doc_no
            FROM qr_tokens t
            LEFT JOIN locational_clearances l ON t.module = 'lc' AND l.id = t.record_id
            LEFT JOIN occupancy_permits o ON t.module = 'op' AND o.id = t.record_id
            LEFT JOIN zoning_certificates z ON t.module = 'zc' AND z.id = t.record_id
+           LEFT JOIN monitoring_records m ON t.module = 'monitoring' AND m.id = t.record_id
           WHERE t.status = 'active' ${module ? 'AND t.module = ?' : ''}
           ORDER BY t.module, doc_no`,
       )

@@ -1,98 +1,121 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Printer, Ruler, Save } from 'lucide-react'
+import { Printer } from 'lucide-react'
 import { api, downloadFile, downloadFilePost, saveBlob } from '../lib/api.js'
-import { useAuth } from '../lib/auth.jsx'
 import { useToast } from '../lib/toast.jsx'
-import { Alert, Button, Field, Input, Select, SkeletonBlock } from './ui.jsx'
+import { cx } from '../lib/format.js'
+import { Alert, Button, Select, SkeletonBlock, Spinner } from './ui.jsx'
 import { Modal } from './Modal.jsx'
 import { MODULES } from '../modules.js'
-import { formatDateTime } from '../lib/format.js'
+import { formatDate } from '../lib/format.js'
 
 export default function CertificatePrintDialog({ open, onClose, moduleKey, recordId, onPrinted }) {
   const config = MODULES[moduleKey]
   const toast = useToast()
-  const { user } = useAuth()
-  const isZa = user?.role === 'za'
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
-  const [printerId, setPrinterId] = useState('')
-  const [reason, setReason] = useState('')
   const [busy, setBusy] = useState('')
-  const [edits, setEdits] = useState({})
   const [reloadKey, setReloadKey] = useState(0)
+  const [overrides, setOverrides] = useState({})
+  const [pdfUrl, setPdfUrl] = useState('')
+  const [pdfBusy, setPdfBusy] = useState(false)
+  const [pdfError, setPdfError] = useState('')
+
+  const supportsDocument = moduleKey === 'lc' || moduleKey === 'zc'
 
   useEffect(() => {
     if (!open) return undefined
     let alive = true
     setError('')
     api
-      .get(`/printing/${moduleKey}/${recordId}/preview${printerId ? `?printer=${printerId}` : ''}`)
+      .get(`/printing/${moduleKey}/${recordId}/preview`)
       .then((result) => {
-        if (!alive) return
-        setData(result)
-        if (!printerId) setPrinterId(String(result.printer.id))
+        if (alive) setData(result)
       })
       .catch((requestError) => alive && setError(requestError.message))
     return () => {
       alive = false
     }
-  }, [open, moduleKey, recordId, printerId, reloadKey])
+  }, [open, moduleKey, recordId, reloadKey])
 
-  const background = data?.hasBackground ? `/api/printing/layouts/${moduleKey}/background` : ''
+  useEffect(() => {
+    if (!open) return
+    setOverrides({})
+    setPdfUrl('')
+    setPdfError('')
+  }, [open, moduleKey, recordId])
+
+  useEffect(
+    () => () => {
+      if (pdfUrl) URL.revokeObjectURL(pdfUrl)
+    },
+    [pdfUrl],
+  )
+
   const printCount = data?.printCount || 0
   const isReprint = printCount > 0
   const record = data?.record
+  const canTune = Boolean(data?.canTune)
+  const documentInfo = data?.document || null
 
-  const pageStyle = useMemo(
-    () => ({
-      aspectRatio: `${data?.layout?.pageWidthMm || 210} / ${data?.layout?.pageHeightMm || 297}`,
-      position: 'relative',
-      background: '#fff',
-      width: '100%',
-      boxShadow: '0 8px 26px rgba(28,27,23,.12)',
-      overflow: 'hidden',
-    }),
-    [data],
-  )
+  const requiredSlots = documentInfo?.slots?.filter((slot) => slot.required) || []
+  const unresolved = requiredSlots.filter((slot) => !slot.term && !overrides[slot.slot])
+  const decisionBlocked = Boolean(documentInfo?.blockers?.some((entry) => /LC Decision/i.test(entry)))
+  const documentReady = Boolean(documentInfo) && !decisionBlocked && unresolved.length === 0
+  const canPrintNow = Boolean(data) && (!supportsDocument || documentReady)
+
+  const optionFor = useMemo(() => {
+    const map = new Map()
+    for (const entry of documentInfo?.options || []) map.set(entry.slot, entry)
+    return map
+  }, [documentInfo])
+
+  useEffect(() => {
+    if (!open || !data || !supportsDocument) {
+      setPdfUrl('')
+      setPdfError('')
+      return undefined
+    }
+    let alive = true
+    const params = new URLSearchParams()
+    for (const [slot, value] of Object.entries(overrides)) {
+      if (value) params.set(slot, value)
+    }
+    const query = params.toString()
+    setPdfBusy(true)
+    setPdfError('')
+    downloadFile(`/printing/${moduleKey}/${recordId}/preview.pdf${query ? `?${query}` : ''}`)
+      .then(({ blob }) => {
+        if (!alive) return
+        setPdfUrl(URL.createObjectURL(blob))
+      })
+      .catch((requestError) => {
+        if (alive) setPdfError(requestError.message)
+      })
+      .finally(() => {
+        if (alive) setPdfBusy(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [open, data, supportsDocument, moduleKey, recordId, overrides])
 
   const print = async () => {
     setBusy('pdf')
     try {
-      const result = await downloadFilePost(`/printing/${moduleKey}/${recordId}/pdf`, { printer: printerId, reason })
+      const body = { mode: supportsDocument ? 'document' : 'full' }
+      if (supportsDocument) {
+        body.signatories = Object.fromEntries(
+          Object.entries(overrides).filter(([, value]) => Boolean(value)),
+        )
+      }
+      const result = await downloadFilePost(`/printing/${moduleKey}/${recordId}/pdf`, body)
       saveBlob(result.blob, result.filename)
       toast('The certificate PDF is ready.', 'success')
       setReloadKey((value) => value + 1)
       onPrinted?.()
     } catch (requestError) {
       toast(requestError.message, 'error')
-    } finally {
-      setBusy('')
-    }
-  }
-
-  const calibration = async () => {
-    setBusy('calibration')
-    try {
-      const result = await downloadFile(`/printing/${moduleKey}/${recordId}/calibration?printer=${printerId}`)
-      saveBlob(result.blob, result.filename || `calibration-${moduleKey}.pdf`)
-    } catch (requestError) {
-      toast(requestError.message, 'error')
-    } finally {
-      setBusy('')
-    }
-  }
-
-  const saveField = async (index) => {
-    const patch = edits[index]
-    if (!patch) return
-    setBusy(`field-${index}`)
-    try {
-      await api.patch(`/printing/layouts/${moduleKey}/fields/${index}`, patch)
-      toast('Field position saved.', 'success')
-      setEdits((current) => ({ ...current, [index]: undefined }))
-      setReloadKey((value) => value + 1)
-    } catch (requestError) {
-      toast(requestError.message, 'error')
+      if (requestError.status === 409) setReloadKey((value) => value + 1)
     } finally {
       setBusy('')
     }
@@ -105,7 +128,11 @@ export default function CertificatePrintDialog({ open, onClose, moduleKey, recor
       title={record?.doc_no ? `Print certificate — ${record.doc_no}` : 'Print certificate'}
       description={
         data
-          ? `${config.label} · ${data.printer.name} · page ${data.layout.pageWidthMm} × ${data.layout.pageHeightMm} mm`
+          ? `${config.label} · ${
+              supportsDocument && documentInfo
+                ? `${documentInfo.page.widthMm} × ${documentInfo.page.heightMm} mm`
+                : `${data.layout.pageWidthMm} × ${data.layout.pageHeightMm} mm`
+            }`
           : 'Preparing the certificate…'
       }
       width="max-w-[1200px]"
@@ -114,10 +141,13 @@ export default function CertificatePrintDialog({ open, onClose, moduleKey, recor
           <Button variant="secondary" onClick={onClose}>
             Close
           </Button>
-          <Button variant="secondary" onClick={calibration} loading={busy === 'calibration'}>
-            <Ruler size={14} /> Calibration sheet
-          </Button>
-          <Button variant="primary" onClick={print} loading={busy === 'pdf'} disabled={!data || (isReprint && !isZa)}>
+          <Button
+            variant="primary"
+            onClick={print}
+            loading={busy === 'pdf'}
+            disabled={!canPrintNow}
+            title={!canPrintNow ? 'Resolve the signatory or the LC decision first.' : undefined}
+          >
             <Printer size={15} /> {isReprint ? 'Reprint PDF' : 'Print PDF'}
           </Button>
         </>
@@ -136,151 +166,132 @@ export default function CertificatePrintDialog({ open, onClose, moduleKey, recor
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
           <div>
             <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3">
-              <div style={pageStyle}>
-                {background ? (
-                  <img
-                    src={background}
-                    alt="Blank form"
-                    style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain' }}
-                  />
-                ) : (
-                  <div
-                    style={{
-                      position: 'absolute',
-                      inset: 0,
-                      display: 'grid',
-                      placeContent: 'center',
-                      color: 'var(--ink-3)',
-                      fontSize: 12,
-                      textAlign: 'center',
-                      backgroundImage:
-                        'linear-gradient(var(--border) 1px, transparent 1px), linear-gradient(90deg, var(--border) 1px, transparent 1px)',
-                      backgroundSize: '10% 10%',
-                    }}
-                  >
-                    No form image uploaded — positions still apply.
-                  </div>
-                )}
-                {data.fields.map((field) => (
-                  <div
-                    key={field.key}
-                    title={`${field.label} · ${field.xMm} mm, ${field.yMm} mm`}
-                    style={{
-                      position: 'absolute',
-                      ...field.style,
-                      color: '#16324a',
-                      lineHeight: 1.2,
-                      overflow: 'hidden',
-                      outline: field.isQr ? 'none' : '1px dashed rgba(13,90,73,.3)',
-                      display: 'flex',
-                      alignItems: 'flex-start',
-                      padding: '0 1px',
-                    }}
-                  >
-                    {field.isQr ? (
-                      <img
-                        src={`/api/qr/${moduleKey}/${recordId}/image`}
-                        alt="QR code position"
-                        style={{ width: '100%', height: '100%', objectFit: 'contain' }}
-                      />
-                    ) : (
-                      field.value || <span style={{ color: '#b5bdc7', fontStyle: 'italic' }}>{field.label}</span>
-                    )}
-                  </div>
-                ))}
-              </div>
+              {supportsDocument ? (
+                <div className="pdf-stage overflow-hidden rounded border border-[var(--border)] bg-white">
+                  {pdfError ? (
+                    <div className="p-3">
+                      <Alert tone="danger" title="The certificate cannot be printed yet">
+                        {pdfError}
+                      </Alert>
+                    </div>
+                  ) : (
+                    <>
+                      {pdfUrl ? (
+                        <iframe
+                          key={pdfUrl}
+                          title="Full certificate preview"
+                          src={pdfUrl}
+                          className="h-[70vh] w-full"
+                        />
+                      ) : (
+                        <div className="grid h-[70vh] w-full place-items-center bg-white">
+                          <div className="pdf-veil-card">
+                            <Spinner size={14} /> Rendering the certificate…
+                          </div>
+                        </div>
+                      )}
+                      {pdfUrl ? (
+                        <div className={cx('pdf-veil', pdfBusy && 'is-busy')} aria-hidden={!pdfBusy}>
+                          <div className="pdf-veil-card">
+                            <Spinner size={14} />
+                            <span>Updating preview…</span>
+                            <span className="pdf-progress" />
+                          </div>
+                        </div>
+                      ) : null}
+                    </>
+                  )}
+                </div>
+              ) : (
+                <div className="rounded border border-[var(--border)] bg-white p-6 text-center text-[13px] text-[var(--ink-2)]">
+                  Click <strong>{isReprint ? 'Reprint PDF' : 'Print PDF'}</strong> to generate the {config.label} PDF.
+                </div>
+              )}
             </div>
             <p className="mt-2 text-[12px] leading-relaxed text-[var(--ink-3)]">
-              The PDF contains only the values and the QR code. Print at 100%, no fit-to-page. The form scan is a guide
-              only and is never printed.
+              {supportsDocument
+                ? 'This preview is the actual PDF. Print at 100%, no fit-to-page. The signatories are resolved from the certificate date, and every print records them in the print log.'
+                : 'Print at 100%, no fit-to-page.'}
             </p>
           </div>
 
           <div className="space-y-3">
-            <section className="rounded-lg border border-[var(--border)] p-3">
-              <p className="text-[12.5px] font-medium text-[var(--ink-2)]">Printer</p>
-              <Select className="mt-1.5" value={printerId} onChange={(event) => setPrinterId(event.target.value)}>
-                {data.printers.map((printer) => (
-                  <option key={printer.id} value={printer.id}>
-                    {printer.name} (X {Number(printer.offset_x_mm).toFixed(2)}, Y {Number(printer.offset_y_mm).toFixed(2)})
-                  </option>
-                ))}
-              </Select>
-            </section>
+            {documentInfo ? (
+              <section className="rounded-lg border border-[var(--border)] p-3">
+                <div className="flex items-baseline justify-between gap-2">
+                  <p className="text-[12.5px] font-medium text-[var(--ink-2)]">Signatories</p>
+                  <p className="text-[11px] text-[var(--ink-3)]">as of {formatDate(documentInfo.date)}</p>
+                </div>
 
-            {isReprint ? (
-              <Alert tone="warn" title={`Printed ${printCount} time${printCount === 1 ? '' : 's'} already`}>
-                {data.lastPrint ? (
-                  <p>
-                    Last: {formatDateTime(data.lastPrint.printed_at)} by {data.lastPrint.printed_by_name || '—'}
-                    {data.lastPrint.reason ? ` — “${data.lastPrint.reason}”` : ''}.
+                {decisionBlocked || unresolved.length ? (
+                  <Alert tone="danger" title="Cannot print yet" className="mt-2">
+                    <ul className="list-disc space-y-1 pl-4">
+                      {decisionBlocked ? (
+                        <li>Set the LC Decision (Granted or Denied) before printing the full certificate.</li>
+                      ) : null}
+                      {unresolved.map((slot) => (
+                        <li key={`unresolved-${slot.slot}`}>
+                          No {slot.officeLabel} is on file for {formatDate(documentInfo.date)}.
+                        </li>
+                      ))}
+                    </ul>
+                  </Alert>
+                ) : null}
+
+                <div className="mt-2 space-y-2">
+                  {documentInfo.slots.map((slot) => (
+                    <div key={slot.slot} className="rounded border border-[var(--border)] p-2">
+                      <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-3)]">
+                        {slot.label}
+                      </p>
+                      {slot.term ? (
+                        <>
+                          <p className="mt-0.5 text-[12.5px] font-medium">{slot.term.fullName}</p>
+                          <p className="text-[11.5px] text-[var(--ink-2)]">{slot.term.position}</p>
+                          {slot.overridden ? (
+                            <p className="text-[11px] text-[var(--accent)]">ZA chose this term for this print</p>
+                          ) : null}
+                        </>
+                      ) : (
+                        <p className="mt-0.5 text-[12px] text-[var(--danger)]">No term on file for this date.</p>
+                      )}
+                      {canTune && optionFor.get(slot.slot)?.terms?.length ? (
+                        <Select
+                          className="mt-1.5"
+                          value={overrides[slot.slot] || ''}
+                          onChange={(event) =>
+                            setOverrides((current) => ({ ...current, [slot.slot]: event.target.value }))
+                          }
+                        >
+                          <option value="">As of {formatDate(documentInfo.date)}</option>
+                          {optionFor.get(slot.slot).terms.map((term) => (
+                            <option key={term.id} value={term.id}>
+                              {term.fullName} — {term.position} ({term.effectiveFrom}
+                              {term.effectiveTo ? ` – ${term.effectiveTo}` : ''})
+                            </option>
+                          ))}
+                        </Select>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+
+                {!canTune && unresolved.length ? (
+                  <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+                    Ask the Zoning Administrator to add or activate the signatory term for this date.
                   </p>
                 ) : null}
-                {isZa ? (
-                  <Field label="Reason for reprint" htmlFor="cert-reprint-reason" required className="mt-2">
-                    <Input
-                      id="cert-reprint-reason"
-                      value={reason}
-                      onChange={(event) => setReason(event.target.value)}
-                      placeholder="e.g. damaged copy, wrong paper feed, ZA request"
-                    />
-                  </Field>
-                ) : (
-                  <p className="mt-1">Only the Zoning Administrator can print it again.</p>
-                )}
-              </Alert>
-            ) : null}
 
-            {data.canTune ? (
-            <section>
-              <p className="text-[12.5px] font-medium text-[var(--ink-2)]">Fields <span className="font-normal text-[var(--ink-3)]">· office template</span></p>
-              <p className="mt-0.5 text-[11.5px] text-[var(--ink-3)]">Millimetres from the top-left, printer offset applied.</p>
-              <div className="mt-2 max-h-[46vh] space-y-2 overflow-y-auto pr-1">
-                {data.fields.map((field, index) => (
-                  <div key={field.key} className="rounded-lg border border-[var(--border)] p-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-[12px] font-medium text-[var(--ink)]">{field.label}</p>
-                      <span className="text-[11px] text-[var(--ink-3)]">
-                        {field.xMm}, {field.yMm} · {field.widthMm} mm · {field.size} pt
-                      </span>
-                    </div>
-                    {data.canTune ? (
-                      <div className="mt-2 grid grid-cols-4 gap-1.5">
-                        {['x', 'y', 'width', 'size'].map((name) => {
-                          const current = edits[index]?.[name] ?? field[`${name}Mm`] ?? field.size
-                          return (
-                            <label key={name} className="block">
-                              <span className="mb-0.5 block text-[10.5px] uppercase tracking-wide text-[var(--ink-3)]">
-                                {name}
-                              </span>
-                              <Input
-                                inputMode="decimal"
-                                value={current ?? ''}
-                                onChange={(event) =>
-                                  setEdits((existing) => ({
-                                    ...existing,
-                                    [index]: { ...(existing[index] || {}), [name]: event.target.value },
-                                  }))
-                                }
-                                className="h-8 px-1.5 text-[12px]"
-                              />
-                            </label>
-                          )
-                        })}
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm col-span-4 mt-1"
-                          onClick={() => saveField(index)}
-                          disabled={!edits[index]}
-                        >
-                          <Save size={12} /> Save position
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
-                ))}
-              </div>
-            </section>
+                {documentInfo.warnings?.length ? (
+                  <Alert tone="warn" title="Check before printing" className="mt-2">
+                    <ul className="list-disc space-y-1 pl-4">
+                      {documentInfo.warnings.map((entry, index) => (
+                        <li key={`warning-${index}`}>{entry}</li>
+                      ))}
+                    </ul>
+                  </Alert>
+                ) : null}
+              </section>
             ) : null}
           </div>
         </div>

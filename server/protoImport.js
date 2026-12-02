@@ -203,15 +203,19 @@ export async function importProto({ dryRun = true, protoPath, targetPath } = {})
     // Lookups ---------------------------------------------------------------
     for (const row of protoBarangays) {
       const number = String(row.number || '').trim()
-      if (!number) continue
-      const existing = db.prepare('SELECT id FROM barangays WHERE number = ?').get(number)
+      const name = String(row.name || '').trim()
+      if (!number && !name) continue
+      // Match on the name: the same number can belong to several places.
+      const existing = name
+        ? db.prepare('SELECT id FROM barangays WHERE name = ? COLLATE NOCASE LIMIT 1').get(name)
+        : db.prepare('SELECT id FROM barangays WHERE number = ? LIMIT 1').get(number)
       if (existing) {
         barangayIdMap.set(row.id, Number(existing.id))
         continue
       }
       const info = db
         .prepare('INSERT INTO barangays (number, name, created_at, updated_at) VALUES (?, ?, ?, ?)')
-        .run(number, String(row.name || ''), now, now)
+        .run(number || null, name, now, now)
       barangayIdMap.set(row.id, Number(info.lastInsertRowid))
       report.counts.barangays += 1
     }

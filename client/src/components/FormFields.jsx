@@ -52,11 +52,19 @@ export function NumberInput({ id, value, onChange, invalid, placeholder = '0.00'
   )
 }
 
-export function DecisionToggle({ value, onChange }) {
-  const options = [
-    { value: 'Granted', className: 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]' },
-    { value: 'Denied', className: 'border-[var(--danger)] bg-[var(--danger-soft)] text-[var(--danger)]' },
-  ]
+export function DecisionToggle({ value, onChange, options: custom }) {
+  const options = custom?.length
+    ? custom.map((option) => ({
+        value: option.value,
+        className:
+          option.tone === 'danger'
+            ? 'border-[var(--danger)] bg-[var(--danger-soft)] text-[var(--danger)]'
+            : 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]',
+      }))
+    : [
+        { value: 'Granted', className: 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]' },
+        { value: 'Denied', className: 'border-[var(--danger)] bg-[var(--danger-soft)] text-[var(--danger)]' },
+      ]
   return (
     <div id="decision" role="radiogroup" aria-label="Decision" tabIndex={-1} className="grid grid-cols-2 gap-2 outline-none">
       {options.map((option) => {

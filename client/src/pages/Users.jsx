@@ -23,11 +23,10 @@ const ROLE_OPTIONS = [
   { value: 'encoder', label: 'Encoder' },
   { value: 'monitoring', label: 'Monitoring' },
   { value: 'za', label: 'Zoning Administrator' },
-  { value: 'it_admin', label: 'IT Administrator' },
   { value: 'admin', label: 'Administrator' },
 ]
 
-const roleTone = { admin: 'neutral', it_admin: 'warn', za: 'granted', encoder: 'neutral' }
+const roleTone = { admin: 'neutral', za: 'granted', encoder: 'neutral' }
 
 function UserDialog({ target, onClose, onSaved }) {
   const toast = useToast()
@@ -111,9 +110,8 @@ function UserDialog({ target, onClose, onSaved }) {
               <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-3)]">Requested role</p>
               <p className="mt-1 text-[14px] font-medium">{target.roleLabel}</p>
               <p className="mt-1 text-[12.5px] text-[var(--ink-3)]">
-                Chosen by the employee at registration. Approving keeps this role; an Administrator or IT Administrator can
-                change it
-                later.
+                Chosen by the employee at registration. Approving keeps this role; an Administrator or Zoning
+                Administrator can change it later.
               </p>
             </div>
             <Button
@@ -173,8 +171,9 @@ function UserDialog({ target, onClose, onSaved }) {
                       </div>
                       <p className="hint">
                         Employees choose their own role at registration. Monitoring can view records, complete drafts and
-                        export. Zoning Administrator also unlocks Remarks, ZA Comment, import and the ZA history. Neither
-                        administrator role has access to zoning records.
+                        export. Zoning Administrator also unlocks Remarks, ZA Comment, import, the ZA history and the
+                        office's accounts and backups. The Administrator role manages the system but has no access to
+                        zoning records.
                       </p>
                     </>
                   ) : (
@@ -182,7 +181,7 @@ function UserDialog({ target, onClose, onSaved }) {
                       <p className="mt-1.5">
                         <Badge tone={roleTone[target.role] || 'neutral'}>{target.roleLabel}</Badge>
                       </p>
-                      <p className="hint">This role was chosen at registration. An Administrator or IT Administrator can change it.</p>
+                      <p className="hint">This role was chosen at registration. An Administrator or Zoning Administrator can change it.</p>
                     </>
                   )}
                 </div>
@@ -227,7 +226,7 @@ function UserDialog({ target, onClose, onSaved }) {
                     <Input
                       type="password"
                       autoComplete="new-password"
-                      placeholder="At least 8 characters"
+                      placeholder="At least 12 characters"
                       value={password}
                       onChange={(event) => setPassword(event.target.value)}
                       aria-label="New password"
@@ -236,7 +235,7 @@ function UserDialog({ target, onClose, onSaved }) {
                   <Button
                     size="sm"
                     variant="secondary"
-                    disabled={password.length < 8}
+                    disabled={password.length < 12}
                     loading={busy === 'password'}
                     onClick={() =>
                       run('password', async () => {
@@ -275,6 +274,7 @@ export default function Users() {
     try {
       const data = await api.get('/users')
       setUsers(data.users)
+      window.dispatchEvent(new Event('zoning:users-changed'))
     } catch (error) {
       toast(error.message, 'error')
     }

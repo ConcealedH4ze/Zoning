@@ -6,7 +6,16 @@ import { Badge, SectionCard } from './ui.jsx'
 import { useToast } from '../lib/toast.jsx'
 import { downloadQrImage } from '../lib/qr.js'
 
-export default function QrPanel({ qr, docNo, moduleKey, recordId, draft = false, canRevoke = false, onChanged }) {
+export default function QrPanel({
+  qr,
+  docNo,
+  moduleKey,
+  recordId,
+  draft = false,
+  canRevoke = false,
+  canPrintLabel = true,
+  onChanged,
+}) {
   const toast = useToast()
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState('')
@@ -73,9 +82,7 @@ export default function QrPanel({ qr, docNo, moduleKey, recordId, draft = false,
     <Badge tone="danger">Withdrawn</Badge>
   ) : qr?.status === 'superseded' ? (
     <Badge tone="warn">Replaced</Badge>
-  ) : (
-    <Badge tone="granted">Live</Badge>
-  )
+  ) : null
 
   return (
     <SectionCard
@@ -94,12 +101,12 @@ export default function QrPanel({ qr, docNo, moduleKey, recordId, draft = false,
           <div className="skeleton h-[188px] w-[188px]" />
         )}
       </div>
-      <p className="mt-3 break-words text-center text-[11.5px] leading-relaxed text-[var(--ink-3)]">
-        {qr?.content
-          ? 'Contains the verification link and a plain-text summary for scans outside the network.'
-          : 'Generating…'}
-      </p>
-
+      {qr?.content && /\/\/(localhost|127\.)/.test(qr.content) ? (
+        <p className="mt-1 rounded-md bg-[var(--warn-soft)] px-2.5 py-2 text-center text-[11.5px] leading-relaxed text-[var(--warn)]">
+          This link points at localhost, so a phone cannot open it. Set BASE_URL in .env to this server's LAN address
+          and restart.
+        </p>
+      ) : null}
       {draft ? (
         <p className="mt-3 rounded-md bg-[var(--warn-soft)] px-2.5 py-2 text-center text-[12px] leading-relaxed text-[var(--warn)]">
           This QR does not indicate an approved or valid document.
@@ -113,9 +120,11 @@ export default function QrPanel({ qr, docNo, moduleKey, recordId, draft = false,
         <button type="button" className="btn btn-secondary btn-sm" onClick={copy} disabled={!qr?.content}>
           <Copy size={13} /> Copy
         </button>
-        <Link to={`/print/${moduleKey}/${recordId}`} className="btn btn-secondary btn-sm">
-          <Printer size={13} /> Print label
-        </Link>
+        {canPrintLabel ? (
+          <Link to={`/print/${moduleKey}/${recordId}`} className="btn btn-secondary btn-sm">
+            <Printer size={13} /> Print label
+          </Link>
+        ) : null}
         {qr?.token ? (
           <a href={`/v/${qr.token}`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
             <Link2 size={13} /> Open link

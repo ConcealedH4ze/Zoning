@@ -9,8 +9,9 @@ import {
   previewNewBarangays,
   createApprovedBarangay,
   parseBarangayText,
-  findBarangayByNumber,
   findBarangayByName,
+  findBarangayByPair,
+  listBarangaysByNumber,
   isValidBarangayNumber,
   suggestNearMatchBarangay,
 } from './barangays.js'
@@ -41,6 +42,25 @@ function valueFor(record, column) {
       .map((area) => `${area.classification_name || 'Unclassified'}: ${Number(area.area || 0).toFixed(2)}`)
       .join('; ')
   }
+  if (column.key === 'oct_tct_td_no') {
+    if (Array.isArray(record.tax_declarations) && record.tax_declarations.length) {
+      return record.tax_declarations.map((row) => row.td_no).filter(Boolean).join('; ')
+    }
+    return record.oct_tct_td_no || ''
+  }
+  if (column.key === 'tax_declarations_detail') {
+    return (record.tax_declarations || [])
+      .map((row) => {
+        const cls = row.classification ? ` (${row.classification})` : ''
+        const area = row.area !== null && row.area !== undefined ? `: ${Number(row.area).toFixed(2)}` : ''
+        return `${row.td_no}${cls}${area}`
+      })
+      .join('; ')
+  }
+  if (column.key === 'area_to_classify') {
+    const effective = record.area_to_classify ?? record.total_area
+    return effective === null || effective === undefined ? '' : effective
+  }
   if (column.key === 'status') return record.status === 'draft' ? 'Draft' : 'Complete'
   const value = record[column.key]
   if (value === null || value === undefined) return ''
@@ -50,10 +70,15 @@ function valueFor(record, column) {
 
 const peso = (value) => `₱${Number(value || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 
-function toCsv(mod, records, columns) {
+export function toCsv(mod, records, columns) {
   const cell = (value) => {
     if (value === null || value === undefined) return ''
-    const text = String(value)
+    let text = String(value)
+    // Excel runs a cell starting with =, +, -, @, a tab or a carriage return as
+    // a formula, so an imported owner name like =HYPERLINK(...) must stay text.
+    // A leading apostrophe is Excel's own "treat as text" marker; numbers
+    // (amounts) are left untouched so a negative value keeps its sign.
+    if (typeof value === 'string' && /^[=+\-@\t\r]/.test(text)) text = `'${text}`
     return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
   }
   const lines = []
@@ -143,6 +168,33 @@ export async function buildExport(key, params, format = 'xlsx', user = null) {
   const extension = format === 'csv' ? 'csv' : 'xlsx'
   const filename = `Laoag_${mod.plural.replace(/\s+/g, '_')}_${localDateIso()}${includeDrafts ? '_with_drafts' : ''}.${extension}`
   return { body, filename, contentType: format === 'csv' ? 'text/csv; charset=utf-8' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }
+}
+
+export async function buildRecordExport(key, record, format = 'xlsx', user = null) {
+  const mod = MODULES[key]
+  const hidden = user?.role === 'za' ? [] : zaOnlyFieldsFor(key)
+  const baseColumns = mod.exportColumns.filter((column) => !hidden.includes(column.key))
+  const columns =
+    record.status === 'draft'
+      ? [...baseColumns, { key: 'status', label: 'Status', type: 'status' }]
+      : baseColumns
+  const body = format === 'csv' ? toCsv(mod, [record], columns) : await toXlsx(mod, [record], columns)
+  const extension = format === 'csv' ? 'csv' : 'xlsx'
+  const rawName = record.doc_no || record.business_name || `record-${record.id}`
+  const slug = String(rawName)
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 60) || `record-${record.id}`
+  const filename = `Laoag_${mod.label.replace(/\s+/g, '_')}_${slug}.${extension}`
+  return {
+    body,
+    filename,
+    contentType:
+      format === 'csv'
+        ? 'text/csv; charset=utf-8'
+        : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  }
 }
 
 /* ------------------------------------------------------------------- import */
@@ -1206,13 +1258,13 @@ export function buildPayload(key, mod, row, mapping, lookups, userId, options = 
     if (!val) return null
     const parsed = parseBarangayText(val)
     if (!parsed) return null
-    if (parsed.number) {
-      const hit = findBarangayByNumber(parsed.number)
+    if (parsed.name) {
+      const hit = findBarangayByPair(parsed.number, parsed.name)
       if (hit) return hit.id
     }
-    if (parsed.name) {
-      const hit = findBarangayByName(parsed.name)
-      if (hit) return hit.id
+    if (parsed.number) {
+      const matches = listBarangaysByNumber(parsed.number)
+      if (matches.length === 1) return matches[0].id
     }
     return null
   }
@@ -1223,12 +1275,16 @@ export function buildPayload(key, mod, row, mapping, lookups, userId, options = 
     payload = {
       doc_no: text('doc_no'),
       doc_date: date('doc_date', 'Date'),
+      date_received: date('date_received', 'Date of Receipt'),
       owner_name: text('owner_name'),
       barangay_id: resolveBarangayId(raw.location),
       classification_id: classification('classification_name', 'Zoning classification'),
       land_area: area('land_area', 'Total land area'),
       lot_no: text('lot_no'),
+      oct_tct_td_no: text('oct_tct_td_no'),
       building_coverage: area('building_coverage', 'Building coverage'),
+      total_building_area: area('total_building_area', 'Total building area'),
+      gross_area: area('gross_area', 'Gross area'),
       project_type: text('project_type'),
       decision: isUserZa ? decision('decision') : null,
       special_conditions: text('special_conditions'),
@@ -1267,12 +1323,23 @@ export function buildPayload(key, mod, row, mapping, lookups, userId, options = 
     if (areasRes.unreadable) {
       issues.unreadable.push({ field: 'area_breakdown', label: 'Area breakdown', original: raw.area_breakdown, reason: 'Ambiguous area breakdown' })
     }
+    const rawTd = text('oct_tct_td_no')
+    const tdTokens = []
+    const tdSeen = new Set()
+    for (const part of String(rawTd || '').split(/[,;/]+/)) {
+      const token = part.trim()
+      if (!token || tdSeen.has(token)) continue
+      tdSeen.add(token)
+      tdTokens.push(token)
+    }
     payload = {
       doc_no: text('doc_no'),
       registered_owner: text('registered_owner'),
       lot_no: text('lot_no'),
-      oct_tct_td_no: text('oct_tct_td_no'),
+      oct_tct_td_no: tdTokens.length ? tdTokens.join('; ') : rawTd,
+      tax_declarations: tdTokens.map((tdNo) => ({ td_no: tdNo, classification: null, area: null })),
       total_area: area('total_area', 'Total area'),
+      area_to_classify: area('area_to_classify', 'Area to be classified'),
       barangay_id: resolveBarangayId(raw.location),
       tax_declaration_classification: text('tax_declaration_classification'),
       existing_classification_id: classification('classification_name', 'Existing classification'),
@@ -1445,21 +1512,23 @@ export function analyzeImportRows({
       if (locIdx !== undefined && locIdx !== null && locIdx !== '') {
         const rawLoc = row[Number(locIdx)]
         const parsedBrgy = parseBarangayText(rawLoc)
-        if (parsedBrgy?.number && parsedBrgy?.name) {
-          if (isValidBarangayNumber(parsedBrgy.number) && parsedBrgy.name.length >= 2) {
-            const byNo = findBarangayByNumber(parsedBrgy.number)
-            const byName = findBarangayByName(parsedBrgy.name)
-            if (!byNo && !byName) {
-              const key = `${parsedBrgy.number}|${parsedBrgy.name.toLowerCase()}`
+        if (parsedBrgy?.name) {
+          const numberOk = !parsedBrgy.number || isValidBarangayNumber(parsedBrgy.number)
+          if (numberOk && parsedBrgy.name.length >= 2) {
+            const existingPair = findBarangayByPair(parsedBrgy.number, parsedBrgy.name)
+            if (!existingPair) {
+              const key = `${parsedBrgy.number || ''}|${parsedBrgy.name.toLowerCase()}`
               const existing = newBarangayMap.get(key)
               if (existing) {
                 existing.count += 1
                 if (existing.sampleRows.length < 5) existing.sampleRows.push(excelRow)
               } else {
                 newBarangayMap.set(key, {
-                  number: parsedBrgy.number,
+                  number: parsedBrgy.number || null,
                   name: parsedBrgy.name,
-                  label: `Brgy. ${parsedBrgy.number} \u2013 ${parsedBrgy.name}`,
+                  label: parsedBrgy.number
+                    ? `Brgy. ${parsedBrgy.number} \u2013 ${parsedBrgy.name}`
+                    : `Brgy. ${parsedBrgy.name}`,
                   count: 1,
                   sampleRows: [excelRow],
                   suggestedMatch: suggestNearMatchBarangay(parsedBrgy),
@@ -1477,13 +1546,14 @@ export function analyzeImportRows({
           if (!val) return null
           const parsedBrgy = parseBarangayText(val)
           if (!parsedBrgy) return null
-          if (parsedBrgy.number) {
-            const hit = findBarangayByNumber(parsedBrgy.number)
+          // Name first: a number can belong to several barangays.
+          if (parsedBrgy.name) {
+            const hit = findBarangayByPair(parsedBrgy.number, parsedBrgy.name)
             if (hit) return hit.id
           }
-          if (parsedBrgy.name) {
-            const hit = findBarangayByName(parsedBrgy.name)
-            if (hit) return hit.id
+          if (parsedBrgy.number) {
+            const matches = listBarangaysByNumber(parsedBrgy.number)
+            if (matches.length === 1) return matches[0].id
           }
           return null
         },
@@ -1604,6 +1674,21 @@ export function analyzeImportRows({
             return val === null || val === undefined || val === ''
           })
           .map(([field, label]) => ({ field, label: `Missing ${label}` }))
+        // A row with every required field but an impossible value (a future
+        // date, a 0 area, ZC areas that do not add up) is a problem to fix in
+        // the sheet, not a draft with an unexplained status.
+        if (!missing.length) {
+          const complete = mod.schema.safeParse(payload)
+          if (!complete.success) {
+            problems.push({
+              row: excelRow,
+              docNo,
+              owner,
+              message: complete.error.issues[0]?.message || 'This row does not pass validation.',
+            })
+            return
+          }
+        }
         drafts.push({
           row: excelRow,
           docNo,
@@ -2104,13 +2189,13 @@ export async function commitImport({
         return Number(barangayMappings[String(rawLocation).trim()])
       }
 
-      if (parsedLocation.number) {
-        const hit = findBarangayByNumber(parsedLocation.number)
+      if (parsedLocation.name) {
+        const hit = findBarangayByPair(parsedLocation.number, parsedLocation.name)
         if (hit) return hit.id
       }
-      if (parsedLocation.name) {
-        const hit = findBarangayByName(parsedLocation.name)
-        if (hit) return hit.id
+      if (parsedLocation.number) {
+        const matches = listBarangaysByNumber(parsedLocation.number)
+        if (matches.length === 1) return matches[0].id
       }
 
       if (approvedMap.has(pairKey)) {

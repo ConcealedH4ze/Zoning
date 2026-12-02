@@ -28,7 +28,10 @@ export default function Login() {
   const [busy, setBusy] = useState(false)
   const [setup, setSetup] = useState(null)
   const notice = location.state?.notice || ''
-  const from = location.state?.from || '/'
+  // A password screen left over from a previous user must not become this
+  // user's landing page; only real app pages are worth returning to.
+  const requested = location.state?.from
+  const from = requested && !requested.startsWith('/change-password') ? requested : '/'
 
   useEffect(() => {
     let alive = true
@@ -92,7 +95,7 @@ export default function Login() {
           <Alert tone="info" title="First-time setup">
             No account exists yet.{' '}
             <Link to="/register" className="font-medium text-[var(--accent)] underline underline-offset-2">
-              Create the IT Administrator account
+              Create the Zoning Administrator account
             </Link>
             .
           </Alert>

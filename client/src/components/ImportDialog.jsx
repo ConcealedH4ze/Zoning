@@ -294,6 +294,10 @@ export default function ImportDialog({ open, onClose, moduleKey, module, onDone 
       )
       const list = await api.get(`/${moduleKey}/import/batches`)
       setBatches(list.batches || [])
+      if (step === 'result' || step === 'decisions_result') {
+        setResult(null)
+        setStep('history')
+      }
       onDone?.()
     } catch (err) {
       setError(err.message)
@@ -2119,9 +2123,9 @@ export default function ImportDialog({ open, onClose, moduleKey, module, onDone 
               </p>
               <ul className="mt-2 space-y-1.5 text-[13px] text-[var(--ink-2)]">
                 <li>
-                  • <strong>{totalSelectedToImport}</strong> will import:
-                  <span className="ml-1 text-[var(--ok)] font-medium">{analysis.readyCount} complete</span>,
-                  <span className="ml-1 text-[var(--warn)] font-medium">{analysis.draftCount} drafts</span>
+                  • <strong>{totalSelectedToImport}</strong> will import:{' '}
+                  <span className="text-[var(--ok)] font-medium">{analysis.readyCount} complete</span>,{' '}
+                  <span className="text-[var(--warn)] font-medium">{analysis.draftCount} drafts</span>
                   {analysis.needsCheckingCount > 0 ? (
                     <span className="ml-1 text-[var(--ink-3)] font-normal">
                       ({analysis.needsCheckingCount} need checking)

@@ -4,9 +4,10 @@
  * the row the workbook's Total Collection column sits on — not the OR date.
  */
 import ExcelJS from 'exceljs'
-import { db } from './db.js'
+import { db, barangayLabel } from './db.js'
 import { MODULES } from './modules.js'
-import { barangayLabel } from './db.js'
+import { localDateIso } from './util.js'
+import { FOLLOW_UP_STATUS_LABELS, formatMonitoringConditionsText } from '../shared/monitoringConditions.js'
 
 const MODULE_META = {
   lc: { table: 'locational_clearances', date: 'doc_date', owner: 'owner_name' },
@@ -34,7 +35,10 @@ const round = (value) => Math.round(Number(value || 0) * 100) / 100
 
 export function availableYears() {
   const years = new Set()
-  for (const meta of Object.values(MODULE_META)) {
+  for (const meta of [
+    ...Object.values(MODULE_META),
+    { table: 'monitoring_records', date: 'inspection_date' },
+  ]) {
     const rows = db
       .prepare(
         `SELECT DISTINCT substr(${meta.date}, 1, 4) AS year FROM ${meta.table}
@@ -76,6 +80,53 @@ function collectionFor(module, year) {
     )
     .get(module, String(year))
   return round(row.total)
+}
+
+/**
+ * Receipt numbers entered on more than one record. The collection report adds
+ * every encoded amount, so a reused OR silently inflates the year; this block
+ * names the extra amount and the records involved without changing the totals
+ * the office already reconciles to.
+ */
+export function receiptReconciliation(year) {
+  const records = db
+    .prepare(
+      `WITH records AS (
+         SELECT 'lc' AS module, id, doc_no, doc_date AS date FROM locational_clearances WHERE deleted_at IS NULL
+         UNION ALL
+         SELECT 'zc', id, doc_no, date_issued FROM zoning_certificates WHERE deleted_at IS NULL
+         UNION ALL
+         SELECT 'op', id, doc_no, date_issued FROM occupancy_permits WHERE deleted_at IS NULL
+       )
+       SELECT p.module, p.record_id, TRIM(p.or_no) AS or_no, p.amount, r.doc_no
+         FROM payments p
+         JOIN records r ON r.module = p.module AND r.id = p.record_id
+        WHERE p.or_no IS NOT NULL AND TRIM(p.or_no) <> '' AND substr(r.date, 1, 4) = ?
+        ORDER BY TRIM(p.or_no), p.module, p.record_id, p.id`,
+    )
+    .all(String(year))
+  const groups = new Map()
+  for (const row of records) {
+    const key = row.or_no
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push({
+      module: row.module,
+      recordId: Number(row.record_id),
+      docNo: row.doc_no || '',
+      amount: round(row.amount),
+    })
+  }
+  const duplicates = []
+  let duplicateTotal = 0
+  for (const [orNo, rows] of groups) {
+    if (rows.length < 2) continue
+    const total = round(rows.reduce((sumValue, row) => sumValue + Number(row.amount || 0), 0))
+    const extra = round(total - Number(rows[0].amount || 0))
+    duplicateTotal = round(duplicateTotal + extra)
+    duplicates.push({ or_no: orNo, amount: total, extra, records: rows })
+  }
+  duplicates.sort((a, b) => b.extra - a.extra || a.or_no.localeCompare(b.or_no))
+  return { duplicateTotal, duplicates: duplicates.slice(0, 100), count: duplicates.length }
 }
 
 export function collectionTotals(year) {
@@ -240,6 +291,83 @@ function collectionByClassification(year) {
   return { rows: [...rows.values()].sort((a, b) => b.total - a.total || a.label.localeCompare(b.label)) }
 }
 
+/**
+ * A place changing its zoning classification over time.
+ *
+ * A place is identified the way the office files it: the lot number inside its
+ * barangay. Each clearance (its "Zoning Classification") and each zoning
+ * certificate (its "Existing Classification per Zoning Ordinance") is a dated
+ * statement about that place, so ordering them by date and comparing each
+ * statement with the one before it shows reclassification without any extra
+ * bookkeeping — the history is already in the records.
+ */
+export function reclassificationLog(year) {
+  const rows = db
+    .prepare(
+      `SELECT * FROM (
+         SELECT 'lc' AS module, r.id AS id, r.doc_no AS doc_no, r.doc_date AS date,
+                r.owner_name AS owner_name, r.lot_no AS lot_no,
+                b.number AS brgy_no, b.name AS brgy_name, c.name AS classification
+           FROM locational_clearances r
+           LEFT JOIN barangays b ON b.id = r.barangay_id
+           LEFT JOIN classifications c ON c.id = r.classification_id
+          WHERE r.deleted_at IS NULL
+         UNION ALL
+         SELECT 'zc', r.id, r.doc_no, r.date_issued,
+                r.registered_owner, r.lot_no,
+                b.number, b.name, c.name
+           FROM zoning_certificates r
+           LEFT JOIN barangays b ON b.id = r.barangay_id
+           LEFT JOIN classifications c ON c.id = r.existing_classification_id
+          WHERE r.deleted_at IS NULL
+       ) ORDER BY date, module, id`,
+    )
+    .all()
+
+  const norm = (value) => String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
+  const latest = new Map()
+  const changes = []
+  for (const row of rows) {
+    const lot = norm(row.lot_no)
+    const classification = row.classification ? String(row.classification).trim() : ''
+    if (!lot || !classification || !row.date) continue
+    const key = `${norm(row.brgy_no)}|${lot}`
+    const previous = latest.get(key)
+    if (previous && norm(previous.classification) !== norm(classification)) {
+      changes.push({
+        key,
+        barangay: barangayLabel({ brgy_no: row.brgy_no, brgy_name: row.brgy_name }) || 'Unassigned',
+        lot_no: String(row.lot_no).trim(),
+        from: {
+          classification: previous.classification,
+          docNo: previous.doc_no,
+          module: previous.module,
+          recordId: Number(previous.id),
+          date: previous.date,
+        },
+        to: {
+          classification,
+          docNo: row.doc_no,
+          module: row.module,
+          recordId: Number(row.id),
+          date: row.date,
+        },
+        owner_name: row.owner_name || previous.owner_name || '',
+      })
+    }
+    latest.set(key, { ...row, classification })
+  }
+
+  changes.sort((a, b) => b.to.date.localeCompare(a.to.date) || a.lot_no.localeCompare(b.lot_no))
+  const inYear = changes.filter((change) => change.to.date.slice(0, 4) === String(year))
+  return {
+    count: inYear.length,
+    allCount: changes.length,
+    rows: inYear.slice(0, 100),
+    places: new Set(changes.map((change) => change.key)).size,
+  }
+}
+
 function countsByBarangay(year) {
   const rows = new Map()
   const add = (label, module) => {
@@ -383,6 +511,94 @@ function inspectionStatus(year) {
   return { total, withRemarks, withoutRemarks: total - withRemarks }
 }
 
+function monitoringReport(year) {
+  const yearStr = String(year)
+  const today = localDateIso()
+  const summary = db
+    .prepare(
+      `SELECT COUNT(*) AS inspections,
+              COALESCE(SUM(CASE WHEN decision = 'Compliant' THEN 1 ELSE 0 END), 0) AS compliant,
+              COALESCE(SUM(CASE WHEN decision = 'Non-compliant' THEN 1 ELSE 0 END), 0) AS non_compliant,
+              COALESCE(SUM(CASE WHEN follow_up_status = 'for_follow_up' THEN 1 ELSE 0 END), 0) AS open_follow_ups,
+              COALESCE(SUM(CASE WHEN follow_up_status = 'for_follow_up' AND follow_up_date IS NOT NULL AND follow_up_date < ? THEN 1 ELSE 0 END), 0) AS overdue,
+              COALESCE(SUM(CASE WHEN follow_up_status = 'resolved' THEN 1 ELSE 0 END), 0) AS resolved
+         FROM monitoring_records
+        WHERE deleted_at IS NULL AND substr(inspection_date, 1, 4) = ?`,
+    )
+    .get(today, yearStr)
+
+  const byInspector = db
+    .prepare(
+      `SELECT COALESCE(u.name, 'Unassigned') AS name,
+              COUNT(*) AS inspections,
+              COALESCE(SUM(CASE WHEN r.decision = 'Non-compliant' THEN 1 ELSE 0 END), 0) AS non_compliant
+         FROM monitoring_records r
+         LEFT JOIN users u ON u.id = r.inspector_id
+        WHERE r.deleted_at IS NULL AND substr(r.inspection_date, 1, 4) = ?
+        GROUP BY r.inspector_id
+        ORDER BY inspections DESC, name COLLATE NOCASE ASC`,
+    )
+    .all(yearStr)
+    .map((row) => ({
+      name: row.name,
+      inspections: Number(row.inspections || 0),
+      nonCompliant: Number(row.non_compliant || 0),
+    }))
+
+  const byBarangay = db
+    .prepare(
+      `SELECT b.number AS brgy_no, b.name AS brgy_name,
+              COUNT(*) AS inspections,
+              COALESCE(SUM(CASE WHEN r.decision = 'Non-compliant' THEN 1 ELSE 0 END), 0) AS non_compliant
+         FROM monitoring_records r
+         LEFT JOIN barangays b ON b.id = r.barangay_id
+        WHERE r.deleted_at IS NULL AND substr(r.inspection_date, 1, 4) = ?
+        GROUP BY r.barangay_id
+        ORDER BY inspections DESC, b.number COLLATE NOCASE ASC, b.name COLLATE NOCASE ASC`,
+    )
+    .all(yearStr)
+    .map((row) => ({
+      barangay: barangayLabel(row) || 'Unassigned',
+      inspections: Number(row.inspections || 0),
+      nonCompliant: Number(row.non_compliant || 0),
+    }))
+
+  const monthRows = db
+    .prepare(
+      `SELECT substr(inspection_date, 1, 7) AS month,
+              COUNT(*) AS inspections,
+              COALESCE(SUM(CASE WHEN decision = 'Compliant' THEN 1 ELSE 0 END), 0) AS compliant,
+              COALESCE(SUM(CASE WHEN decision = 'Non-compliant' THEN 1 ELSE 0 END), 0) AS non_compliant
+         FROM monitoring_records
+        WHERE deleted_at IS NULL AND substr(inspection_date, 1, 4) = ?
+        GROUP BY month`,
+    )
+    .all(yearStr)
+  const monthMap = new Map(monthRows.map((row) => [row.month, row]))
+  const byMonth = MONTHS.map((_, index) => {
+    const monthKey = `${yearStr}-${String(index + 1).padStart(2, '0')}`
+    const row = monthMap.get(monthKey)
+    return {
+      month: monthKey,
+      inspections: Number(row?.inspections || 0),
+      compliant: Number(row?.compliant || 0),
+      nonCompliant: Number(row?.non_compliant || 0),
+    }
+  })
+
+  return {
+    inspections: Number(summary.inspections || 0),
+    compliant: Number(summary.compliant || 0),
+    nonCompliant: Number(summary.non_compliant || 0),
+    openFollowUps: Number(summary.open_follow_ups || 0),
+    overdue: Number(summary.overdue || 0),
+    resolved: Number(summary.resolved || 0),
+    byInspector,
+    byBarangay,
+    byMonth,
+  }
+}
+
 export function buildReport(yearInput) {
   const year = Number(yearInput) || defaultYear()
   const totals = collectionTotals(year)
@@ -410,12 +626,15 @@ export function buildReport(yearInput) {
     allTimeTotal: round(grandTotal + undated.total + otherCollectionTotal),
     barangays,
     classifications: collectionByClassification(year),
+    reclassifications: reclassificationLog(year),
     decisions: decisionCounts(year),
     records: recordCounts(year),
     barangayCounts: countsByBarangay(year),
     projectTypes: projectTypeCounts(year),
     inspections: inspectionStatus(year),
+    monitoring: monitoringReport(year),
     pendingOp: pendingOp(year),
+    receipts: receiptReconciliation(year),
     reconciliation: {
       yearTotal: grandTotal,
       undatedTotal: undated.total,
@@ -427,17 +646,17 @@ export function buildReport(yearInput) {
 
 export function exportRows(module, year) {
   const mod = MODULES[module]
-  const meta = MODULE_META[module]
+  const dateCol = module === 'monitoring' ? 'r.inspection_date' : `r.${MODULE_META[module].date}`
   const where =
     year === 'undated'
-      ? `(${meta.date} IS NULL OR TRIM(${meta.date}) = '')`
-      : `substr(${meta.date}, 1, 4) = ?`
+      ? `(${dateCol} IS NULL OR TRIM(${dateCol}) = '')`
+      : `substr(${dateCol}, 1, 4) = ?`
   const args = year === 'undated' ? [] : [String(year)]
   const rows = db
     .prepare(
       `${mod.selectSql} ${mod.fromSql}
         WHERE r.deleted_at IS NULL AND ${where}
-        ORDER BY ${meta.date}, r.id`,
+        ORDER BY ${dateCol}, r.id`,
     )
     .all(...args)
   if (module === 'zc' && rows.length) {
@@ -463,6 +682,21 @@ export function exportRows(module, year) {
 function exportValue(module, row, column) {
   if (column.key === 'location') return barangayLabel({ brgy_no: row.brgy_no, brgy_name: row.brgy_name }) || ''
   if (column.key === 'area_breakdown') return row.area_breakdown || ''
+  if (column.key === 'area_to_classify') {
+    const effective = row.area_to_classify ?? row.total_area
+    return effective === null || effective === undefined ? '' : Number(effective)
+  }
+  if (column.key === 'source_label') {
+    const docNo = row.source_live_doc_no || row.source_doc_no || null
+    if (!row.source_module) return ''
+    return docNo ? `${String(row.source_module).toUpperCase()} ${docNo}` : `${String(row.source_module).toUpperCase()} #${row.source_record_id}`
+  }
+  if (column.key === 'follow_up_status_label') {
+    return row.follow_up_status ? FOLLOW_UP_STATUS_LABELS[row.follow_up_status] || row.follow_up_status : ''
+  }
+  if (column.key === 'conditions_text') {
+    return formatMonitoringConditionsText(row.conditions_json)
+  }
   const value = row[column.key]
   if (value === null || value === undefined) return ''
   if (column.type === 'number') return Number(value)
@@ -491,6 +725,21 @@ export async function buildReportExport(module, year) {
     const total = round(rows.reduce((sum, row) => sum + Number(row.amount_paid || 0), 0))
     const totalRow = sheet.addRow(['TOTAL COLLECTION', '', '', '', '', '', '', '', '', '', '', '', '', total])
     totalRow.font = { bold: true }
+  }
+  if (year !== 'undated' && module !== 'monitoring') {
+    const receipts = receiptReconciliation(year)
+    if (receipts.duplicates.length) {
+      const check = workbook.addWorksheet('Receipt check')
+      check.addRow(['OR No.', 'Module', 'Document', 'Amount'])
+      check.getRow(1).font = { bold: true }
+      for (const duplicate of receipts.duplicates) {
+        for (const row of duplicate.records) {
+          check.addRow([duplicate.or_no, row.module.toUpperCase(), row.docNo, row.amount])
+        }
+      }
+      check.addRow(['DUPLICATE OR TOTAL', '', '', receipts.duplicateTotal])
+      check.columns = [{ width: 22 }, { width: 12 }, { width: 24 }, { width: 14 }]
+    }
   }
   return {
     buffer: await workbook.xlsx.writeBuffer(),

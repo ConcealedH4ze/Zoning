@@ -9,20 +9,23 @@
 import crypto from 'node:crypto'
 import QRCode from 'qrcode'
 import { db, tx } from './db.js'
-import { config } from './config.js'
+import { config, qrBaseUrl } from './config.js'
 import { nowIso } from './util.js'
 
 export const MODULE_LABELS = {
   lc: 'Locational Clearance',
   zc: 'Zoning Certificate',
   op: 'Occupancy Permit',
+  monitoring: 'Monitoring',
 }
 
 const QR_OPTIONS = {
   errorCorrectionLevel: 'M',
   margin: 1,
   width: 512,
-  color: { dark: '#141414', light: '#ffffff' },
+  // The city workbook prints its codes in the form's brick red, so the QR
+  // matches the rest of the label instead of plain black.
+  color: { dark: '#a23a2a', light: '#ffffff' },
 }
 
 const newToken = () => crypto.randomBytes(12).toString('base64url')
@@ -51,7 +54,9 @@ export function ensureActiveToken(module, recordId) {
 export function tokensFor(module, recordId) {
   return db
     .prepare(
-      `SELECT t.*, u.name AS revoked_by_name
+      `SELECT t.*, u.name AS revoked_by_name,
+              (SELECT COUNT(*) FROM qr_scans s WHERE s.token = t.token) AS scan_count,
+              (SELECT MAX(s.scanned_at) FROM qr_scans s WHERE s.token = t.token) AS last_scan_at
          FROM qr_tokens t
          LEFT JOIN users u ON u.id = t.revoked_by
         WHERE t.module = ? AND t.record_id = ?
@@ -66,6 +71,8 @@ export function tokensFor(module, recordId) {
       revokedAt: row.revoked_at,
       revokedByName: row.revoked_by_name,
       reason: row.reason || '',
+      scanCount: Number(row.scan_count || 0),
+      lastScanAt: row.last_scan_at || null,
     }))
 }
 
@@ -74,7 +81,8 @@ export function tokenByValue(token) {
 }
 
 export function verificationUrl(token, baseUrl = '') {
-  const root = (config.baseUrl || String(baseUrl || '').replace(/\/+$/, '') || 'http://localhost').replace(/\/+$/, '')
+  // Never fall back to localhost: a phone that scans it only reaches itself.
+  const root = (config.baseUrl || String(baseUrl || '').replace(/\/+$/, '') || qrBaseUrl()).replace(/\/+$/, '')
   return `${root}/v/${token}`
 }
 

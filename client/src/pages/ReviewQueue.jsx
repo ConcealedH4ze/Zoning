@@ -6,6 +6,7 @@ import { useAuth } from '../lib/auth.jsx'
 import { useToast } from '../lib/toast.jsx'
 import { Alert, PageHeader, SectionCard, SkeletonBlock } from '../components/ui.jsx'
 import { MODULES } from '../modules.js'
+import { humanFieldLabel } from '../lib/format.js'
 
 export default function ReviewQueue() {
   const { user } = useAuth()
@@ -17,6 +18,9 @@ export default function ReviewQueue() {
   const [values, setValues] = useState({})
   const [reasons, setReasons] = useState({})
   const [busy, setBusy] = useState('')
+  const [selected, setSelected] = useState([])
+  const [bulkReason, setBulkReason] = useState('')
+  const [bulkBusy, setBulkBusy] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
@@ -54,6 +58,25 @@ export default function ReviewQueue() {
       toast(requestError.message, 'error')
     } finally {
       setBusy('')
+    }
+  }
+
+  const toggleSelected = (id) => {
+    setSelected((current) => (current.includes(id) ? current.filter((value) => value !== id) : [...current, id]))
+  }
+
+  const bulkAction = async (action) => {
+    setBulkBusy(action)
+    try {
+      const result = await api.post('/review/bulk', { ids: selected, action, reason: bulkReason })
+      toast(`${result.count} item${result.count === 1 ? '' : 's'} ${action === 'accept' ? 'accepted' : 'dismissed'}.`, 'success')
+      setSelected([])
+      setBulkReason('')
+      setReloadKey((value) => value + 1)
+    } catch (requestError) {
+      toast(requestError.message, 'error')
+    } finally {
+      setBulkBusy('')
     }
   }
 
@@ -102,6 +125,38 @@ export default function ReviewQueue() {
             ))}
           </div>
 
+          {canDecide && selected.length ? (
+            <div className="card mb-4 flex flex-wrap items-center gap-2 p-3">
+              <span className="text-[13px] font-medium">{selected.length} selected</span>
+              <input
+                className="input h-9 w-[240px]"
+                value={bulkReason}
+                onChange={(event) => setBulkReason(event.target.value)}
+                placeholder="Reason (required to dismiss)"
+                aria-label="Reason for the selected items"
+              />
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => bulkAction('accept')}
+                loading={bulkBusy === 'accept'}
+              >
+                <Check size={13} /> Accept selected
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => bulkAction('dismiss')}
+                loading={bulkBusy === 'dismiss'}
+              >
+                <X size={13} /> Dismiss selected
+              </button>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSelected([])}>
+                Clear
+              </button>
+            </div>
+          ) : null}
+
           {data.groups.length === 0 ? (
             <div className="card px-6 py-16 text-center">
               <p className="text-[15px] font-semibold">Nothing to review</p>
@@ -116,6 +171,17 @@ export default function ReviewQueue() {
                       <li key={item.id} className="py-3 first:pt-0 last:pb-0">
                         <div className="flex flex-wrap items-start justify-between gap-3">
                           <div className="min-w-0">
+                            {item.status === 'open' && canDecide ? (
+                              <label className="mb-1 flex items-center gap-1.5 text-[12px] text-[var(--ink-3)]">
+                                <input
+                                  type="checkbox"
+                                  checked={selected.includes(item.id)}
+                                  onChange={() => toggleSelected(item.id)}
+                                  aria-label={`Select item ${item.id}`}
+                                />
+                                Select for bulk action
+                              </label>
+                            ) : null}
                             <p className="text-[13.5px] font-medium">{item.issue}</p>
                             <p className="mt-0.5 text-[12px] text-[var(--ink-3)]">
                               {MODULES[item.module]?.short || item.module}
@@ -129,7 +195,7 @@ export default function ReviewQueue() {
                               ) : (
                                 ' · no linked record'
                               )}
-                              {item.field ? ` · ${item.field}` : ''}
+                              {item.field ? ` · ${humanFieldLabel(item.field)}` : ''}
                               {item.raw_value ? ` · was “${item.raw_value}”` : ''}
                             </p>
                             {item.suggested_fix ? (

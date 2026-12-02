@@ -22,7 +22,9 @@ export default function Register() {
         if (!alive) return
         setSetup(data)
         if (data?.roles?.length) {
-          setForm((current) => (current.role ? current : { ...current, role: data.roles[0].slug }))
+          setForm((current) =>
+            current.role ? current : { ...current, role: data.defaultRole || data.roles[0].slug },
+          )
         }
       })
       .catch(() => {})
@@ -45,9 +47,9 @@ export default function Register() {
     if (!/^[A-Za-z0-9._-]{3,40}$/.test(form.username.trim())) {
       next.username = 'Use 3–40 letters, numbers, dots, dashes or underscores.'
     }
-    if (form.password.length < 8) next.password = 'Use at least 8 characters.'
+    if (form.password.length < 12) next.password = 'Use at least 12 characters.'
     if (form.confirm !== form.password) next.confirm = 'Passwords do not match.'
-    if (!setup?.needsSetup && !form.role) next.role = 'Choose the role you perform.'
+    if (setup && !form.role) next.role = 'Choose the role you perform.'
     setErrors(next)
     setError('')
     if (Object.keys(next).length) return
@@ -57,7 +59,7 @@ export default function Register() {
         name: form.name.trim(),
         username: form.username.trim(),
         password: form.password,
-        role: setup?.needsSetup ? 'it_admin' : (form.role || undefined),
+        role: form.role || undefined,
       })
       if (data.user) {
         navigate('/', { replace: true })
@@ -74,16 +76,18 @@ export default function Register() {
 
   return (
     <AuthLayout
-      title={setup?.needsSetup ? 'Set up the IT Administrator' : 'Create an account'}
+      title={setup?.needsSetup ? 'Set up the Zoning Administrator' : 'Create an account'}
       description={
         setup?.needsSetup
-          ? 'This first account becomes the IT Administrator. You will be able to approve staff accounts and manage the system.'
-          : 'Register with your real name and the role you perform. An administrator or IT Administrator approves the account.'
+          ? 'The system is empty. Create the first account for the Zoning Administrator, then sign in. The Zoning Administrator approves staff accounts later; choose Administrator instead only for a system-only account with no access to zoning records.'
+          : 'Register with your real name and the role you perform. An Administrator or Zoning Administrator approves the account.'
       }
     >
       <div className="mt-4 space-y-3">
         {setup?.needsSetup ? (
-          <Alert tone="info">You will be signed in immediately as the IT Administrator.</Alert>
+          <Alert tone="info">
+            The first account is created active and you will be signed in immediately as the Zoning Administrator.
+          </Alert>
         ) : (
           <Alert tone="info">
             Accounts start pending. You cannot sign in until the account is approved with the role you chose below.
@@ -104,13 +108,17 @@ export default function Register() {
             onChange={change('name')}
           />
         </Field>
-        {setup && !setup.needsSetup ? (
+        {setup ? (
           <Field
             label="Role"
             htmlFor="role"
             required
             error={errors.role}
-            hint="Pick the job you do. The approver cannot change this afterwards; an Administrator or IT Administrator can."
+            hint={
+              setup.needsSetup
+                ? 'Zoning Administrator is selected for the first account. It can approve staff accounts and manage backups.'
+                : 'Pick the job you do. The approver cannot change this afterwards; an Administrator or Zoning Administrator can.'
+            }
           >
             <Select
               id="role"
@@ -136,7 +144,7 @@ export default function Register() {
             onChange={change('username')}
           />
         </Field>
-        <Field label="Password" htmlFor="password" required error={errors.password} hint="At least 8 characters.">
+        <Field label="Password" htmlFor="password" required error={errors.password} hint="At least 12 characters.">
           <Input
             id="password"
             type="password"
@@ -157,7 +165,7 @@ export default function Register() {
           />
         </Field>
         <Button variant="primary" type="submit" className="w-full" loading={busy}>
-          {setup?.needsSetup ? 'Create IT Administrator' : 'Create account'}
+          {setup?.needsSetup ? 'Create the first account' : 'Create account'}
         </Button>
       </form>
 

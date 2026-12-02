@@ -320,8 +320,17 @@ before(async () => {
   zaCookie = zaClient.cookie
 })
 
-after(() => {
-  if (server) server.kill()
+after(async () => {
+  if (server) {
+    server.kill('SIGTERM')
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 4000)
+      server.once('exit', () => {
+        clearTimeout(timer)
+        resolve()
+      })
+    })
+  }
   fs.rmSync(testDir, { recursive: true, force: true })
 })
 

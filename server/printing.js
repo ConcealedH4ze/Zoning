@@ -10,12 +10,15 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import PDFDocument from 'pdfkit'
-import { db } from './db.js'
+import { db, getSetting } from './db.js'
 import { config } from './config.js'
-import { nowIso } from './util.js'
+import { HttpError, nowIso } from './util.js'
+import { certificateDocumentIssues } from './certificateDocuments.js'
 import { activeToken, verificationUrl, qrBuffer } from './qr.js'
-
-const MM = 72 / 25.4
+import { assetFilePath, getAssetByHash } from './assets.js'
+import { resolveForDocument } from './signatories.js'
+import { renderCertificateDocument } from './certificateDocuments.js'
+import { MM_TO_PT as MM, containRectMm, fieldRectMm, lineTopPt, pageSizePt, qrBoxPt } from '../shared/printGeometry.js'
 const FONT_PATH = path.join(config.root, 'server', 'fonts', 'DejaVuSans.ttf')
 const DATE_FORMAT = new Intl.DateTimeFormat('en-US', { month: 'long', day: '2-digit', year: 'numeric' })
 
@@ -62,10 +65,12 @@ export const DEFAULT_FIELDS = {
     field('owner_name', 'Name of Owner', 30, 62, 150, 11, { wrap: true, maxLines: 2 }),
     field('location', 'Barangay', 30, 76, 60),
     field('lot_no', 'Lot No.', 100, 76, 50),
+    field('oct_tct_td_no', 'OCT/TCT/TD No.', 95, 112, 70),
     field('land_area', 'Total Land Area (sq. m.)', 155, 76, 45, 11, { format: 'number' }),
     field('classification_name', 'Zone', 30, 88, 45),
     field('project_type', 'Type of Project', 80, 88, 110, 11, { wrap: true, maxLines: 2 }),
     field('building_coverage', 'Bldg. Coverage (sq. m.)', 30, 100, 45, 11, { format: 'number' }),
+    field('total_building_area', 'Total Building Area (sq. m.)', 80, 100, 60, 11, { format: 'number' }),
     field('decision', 'Decision', 30, 112, 50, 11, { za: true }),
     field('special_conditions', 'Special Condition/s', 30, 126, 150, 10, { wrap: true, maxLines: 5, minSize: 8 }),
     qrField(),
@@ -121,9 +126,94 @@ export function layoutFor(module) {
   }
 }
 
-export function saveLayoutFields(module, fields) {
+/** Keep the previous template before every change so it can be restored. */
+export function snapshotLayoutVersion(module, userId = null) {
+  const row = db.prepare('SELECT * FROM certificate_layouts WHERE kind = ?').get(module)
+  if (!row) return null
+  db.prepare(
+    `INSERT INTO certificate_layout_versions
+       (kind, page_width_mm, page_height_mm, background_path, fields_json, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    module,
+    Number(row.page_width_mm),
+    Number(row.page_height_mm),
+    row.background_path || null,
+    row.fields_json,
+    userId,
+    nowIso(),
+  )
+  const keep = db
+    .prepare('SELECT id FROM certificate_layout_versions WHERE kind = ? ORDER BY id DESC LIMIT 30')
+    .all(module)
+    .map((entry) => entry.id)
+  if (keep.length) {
+    db.prepare(
+      `DELETE FROM certificate_layout_versions WHERE kind = ? AND id NOT IN (${keep.map(() => '?').join(', ')})`,
+    ).run(module, ...keep)
+  }
+  return keep[0]
+}
+
+export function layoutVersions(module, limit = 20) {
+  return db
+    .prepare(
+      `SELECT v.id, v.kind, v.page_width_mm, v.page_height_mm, v.background_path, v.created_at,
+              u.name AS created_by_name,
+              LENGTH(v.fields_json) AS fields_bytes
+         FROM certificate_layout_versions v
+         LEFT JOIN users u ON u.id = v.created_by
+        WHERE v.kind = ?
+        ORDER BY v.id DESC LIMIT ?`,
+    )
+    .all(module, Number(limit))
+    .map((row) => ({
+      id: row.id,
+      pageWidthMm: Number(row.page_width_mm),
+      pageHeightMm: Number(row.page_height_mm),
+      backgroundPath: row.background_path || null,
+      createdAt: row.created_at,
+      createdByName: row.created_by_name || 'Unknown',
+      fieldsBytes: Number(row.fields_bytes || 0),
+    }))
+}
+
+export function restoreLayoutVersion(module, versionId, userId = null) {
+  const version = db
+    .prepare('SELECT * FROM certificate_layout_versions WHERE id = ? AND kind = ?')
+    .get(Number(versionId), module)
+  if (!version) return null
+  snapshotLayoutVersion(module, userId)
+  db.prepare(
+    `UPDATE certificate_layouts
+        SET page_width_mm = ?, page_height_mm = ?, background_path = ?, fields_json = ?, updated_at = ?
+      WHERE kind = ?`,
+  ).run(
+    Number(version.page_width_mm),
+    Number(version.page_height_mm),
+    version.background_path || null,
+    version.fields_json,
+    nowIso(),
+    module,
+  )
+  return layoutFor(module)
+}
+
+export function saveLayoutFields(module, fields, userId = null) {
+  snapshotLayoutVersion(module, userId)
   db.prepare('UPDATE certificate_layouts SET fields_json = ?, updated_at = ? WHERE kind = ?').run(
     JSON.stringify(fields),
+    nowIso(),
+    module,
+  )
+}
+
+/** The paper a new blank form is printed on (A4, Letter, Legal...). */
+export function saveLayoutPage(module, pageWidthMm, pageHeightMm, userId = null) {
+  snapshotLayoutVersion(module, userId)
+  db.prepare('UPDATE certificate_layouts SET page_width_mm = ?, page_height_mm = ?, updated_at = ? WHERE kind = ?').run(
+    pageWidthMm,
+    pageHeightMm,
     nowIso(),
     module,
   )
@@ -196,6 +286,7 @@ export function recordValues(module, record, user) {
     tax_declaration_classification: record.tax_declaration_classification,
     project_type: record.project_type,
     building_coverage: record.building_coverage,
+    total_building_area: record.total_building_area,
     special_conditions: record.special_conditions,
     lc_no: record.lc_no,
     lc_approval_date: record.lc_approval_date,
@@ -211,14 +302,9 @@ export function recordValues(module, record, user) {
   return values
 }
 
-export function fieldRect(definition, printer) {
-  return {
-    x: Number(definition.x || 0) + Number(printer?.offset_x_mm || 0),
-    y: Number(definition.y || 0) + Number(printer?.offset_y_mm || 0),
-    width: Number(definition.width || 60),
-    height: Number(definition.maxLines || 1) * Number(definition.size || 11) * 1.2,
-  }
-}
+// Sizes are points, positions and widths are millimetres. Convert the line
+// box to millimetres so the preview and the calibration sheet match paper.
+export const fieldRect = fieldRectMm
 
 export function previewFields(module, record, layout, printer, user) {
   const values = recordValues(module, record, user)
@@ -259,6 +345,53 @@ export function layoutSnapshot(layout) {
     pageHeightMm: layout.pageHeightMm,
     fields: JSON.parse(JSON.stringify(layout.fields)),
   }
+}
+
+export function letterheadHash(module) {
+  return getSetting(`certificate_letterhead_${module}`) || null
+}
+
+/** Absolute path of the ZA-uploaded letterhead for a full certificate. */
+export function letterheadFile(module) {
+  const hash = letterheadHash(module)
+  if (!hash) return null
+  const asset = getAssetByHash(hash)
+  return asset ? assetFilePath(asset.hash, asset.mime_type) : null
+}
+
+/**
+ * Render a full certificate and resolve who signs it. The resolved slots are
+ * returned so the caller can snapshot them in the print log.
+ */
+export async function renderDocumentPdf(module, record, { printer = null, user = null, overrides = {} } = {}) {
+  if (module === 'lc' && !record.decision) {
+    throw new HttpError(409, 'Set the LC Decision (Granted or Denied) before printing the full certificate.', {
+      code: 'decision_required',
+    })
+  }
+  const { blockers } = certificateDocumentIssues(module, record)
+  if (blockers.length) {
+    throw new HttpError(409, blockers[0], { code: 'certificate_blocked', blockers })
+  }
+  const resolved = resolveForDocument(module, record, { user, overrides })
+  if (resolved.blocked) {
+    throw new HttpError(409, resolved.blockReason, {
+      code: 'signatory_unresolved',
+      date: resolved.date,
+      slots: resolved.slots
+        .filter((slot) => slot.required && !slot.term)
+        .map((slot) => ({ slot: slot.slot, label: slot.label, office: slot.office, officeLabel: slot.officeLabel })),
+    })
+  }
+  const tokenRow = activeToken(module, record.id)
+  const qrImage = tokenRow ? await qrBuffer(tokenRow.token) : null
+  const pdf = await renderCertificateDocument(module, record, {
+    printer,
+    signatories: resolved.slots,
+    qrImage,
+    letterheadPath: letterheadFile(module),
+  })
+  return { pdf, resolved }
 }
 
 export function printFilename(module, record) {
@@ -353,37 +486,92 @@ function collectPdf(build) {
   })
 }
 
+function drawFullPageFrame(doc, layout, module, record) {
+  const { widthPt, heightPt } = pageSizePt(layout)
+  doc.save().lineWidth(0.6).strokeColor('#2b3440')
+  doc.rect(8 * MM, 8 * MM, widthPt - 16 * MM, heightPt - 16 * MM).stroke()
+  doc.restore()
+  doc.fillColor('#111111')
+  doc.font('Helvetica-Bold').fontSize(12).text('CITY OF LAOAG', 0, 14 * MM, { width: widthPt, align: 'center' })
+  doc
+    .font('Helvetica')
+    .fontSize(7.5)
+    .text('OFFICE OF THE CITY PLANNING AND DEVELOPMENT COORDINATOR', 0, 19 * MM, {
+      width: widthPt,
+      align: 'center',
+    })
+  doc
+    .font('Helvetica-Bold')
+    .fontSize(13)
+    .text(MODULE_NAMES[module].toUpperCase(), 0, 27 * MM, { width: widthPt, align: 'center' })
+  doc
+    .font('Helvetica')
+    .fontSize(9)
+    .text(String(record.doc_no || ''), 0, 34 * MM, { width: widthPt, align: 'center' })
+
+  const lineY = heightPt - 55 * MM
+  doc.lineWidth(0.4).strokeColor('#111111')
+  doc.moveTo(24 * MM, lineY).lineTo(86 * MM, lineY).stroke()
+  doc.moveTo(widthPt - 86 * MM, lineY).lineTo(widthPt - 24 * MM, lineY).stroke()
+  doc
+    .font('Helvetica')
+    .fontSize(7)
+    .fillColor('#444444')
+    .text(String(record.owner_name || record.registered_owner || ''), 24 * MM, lineY + 1.5 * MM, {
+      width: 62 * MM,
+      align: 'center',
+    })
+  doc.text('Owner / Applicant', 24 * MM, lineY + 7 * MM, { width: 62 * MM, align: 'center' })
+  doc.text('Zoning Administrator', widthPt - 86 * MM, lineY + 1.5 * MM, { width: 62 * MM, align: 'center' })
+}
+
+function drawFieldLabel(doc, definition, printer) {
+  const rect = fieldRect(definition, printer)
+  doc
+    .font('Helvetica')
+    .fontSize(6)
+    .fillColor('#5b6472')
+    .text(String(definition.label || definition.key || ''), rect.x * MM, Math.max(2 * MM, rect.y * MM - 8), {
+      lineBreak: false,
+    })
+}
+
 export async function renderPdfResolved(module, record, options = {}) {
   const layout = options.layout || layoutFor(module)
   const printer = options.printer || defaultPrinter()
   const tokenRow = options.token || activeToken(module, record.id)
   const values = recordValues(module, record, options.user)
   const isZa = options.user?.role === 'za'
+  const mode = options.mode === 'full' ? 'full' : 'form'
   const qrImage = tokenRow ? await qrBuffer(tokenRow.token) : null
 
   return collectPdf((doc) => {
-    doc.addPage({ size: [layout.pageWidthMm * MM, layout.pageHeightMm * MM], margin: 0 })
+    doc.addPage({ size: [pageSizePt(layout).widthPt, pageSizePt(layout).heightPt], margin: 0 })
     doc.info.Title = String(record.doc_no || `Record ${record.id}`)
     doc.info.Author = 'Zoning Office'
-    doc.info.Subject = `${MODULE_NAMES[module]} printed on a pre-printed form`
-    const pageH = layout.pageHeightMm * MM
+    doc.info.Subject =
+      mode === 'full'
+        ? `${MODULE_NAMES[module]} printed on blank paper`
+        : `${MODULE_NAMES[module]} printed on a pre-printed form`
+    if (mode === 'full') drawFullPageFrame(doc, layout, module, record)
     for (const definition of layout.fields) {
       if (definition.za && !isZa) continue
       const rect = fieldRect(definition, printer)
       const xPt = rect.x * MM
-      const topPt = pageH - rect.y * MM
+      // Template coordinates are millimetres from the top-left, which is also
+      // where PDFKit measures from, so y is used as-is.
+      if (mode === 'full') drawFieldLabel(doc, definition, printer)
       if (definition.type === 'qr') {
         if (!qrImage) continue
-        const sizePt = Number(definition.qrSize || definition.width || 30) * MM
-        doc.image(qrImage, xPt, topPt - sizePt, { width: sizePt, height: sizePt })
+        const box = qrBoxPt(definition, printer)
+        doc.image(qrImage, box.xPt, box.topPt, { width: box.sizePt, height: box.sizePt })
         continue
       }
       const value = formatValue(definition, values[definition.key])
       if (!value) continue
       const fitted = fitText(doc, value, definition)
-      const leading = fitted.size * 1.2
       fitted.lines.forEach((line, index) => {
-        const lineTop = topPt - index * leading
+        const lineTop = lineTopPt({ ...definition, size: fitted.size }, printer, index)
         doc.font(fitted.font).fontSize(fitted.size)
         const lineWidth = doc.widthOfString(line)
         let x = xPt
@@ -400,10 +588,26 @@ export async function renderCalibration(module, layout, printer) {
   const resolvedPrinter = printer || defaultPrinter()
   const pageWmm = resolvedLayout.pageWidthMm
   const pageHmm = resolvedLayout.pageHeightMm
+  // The ZA's uploaded form scan is the one template the office calibrates
+  // against, so the sheet draws it faintly underneath the boxes. The real
+  // certificate PDF still never includes it.
+  const formScan = backgroundFile(module)
   return collectPdf((doc) => {
     doc.addPage({ size: [pageWmm * MM, pageHmm * MM], margin: 0 })
     doc.info.Title = `Calibration — ${MODULE_NAMES[module]}`
     doc.info.Author = 'Zoning Office'
+    if (formScan) {
+      try {
+        const image = doc.openImage(formScan)
+        const box = containRectMm(image.width, image.height, pageWmm, pageHmm)
+        doc.save()
+        doc.opacity(0.32)
+        doc.image(image, box.x * MM, box.y * MM, { width: box.width * MM, height: box.height * MM })
+        doc.restore()
+      } catch {
+        // A missing or unreadable scan must not stop a calibration print.
+      }
+    }
     doc.lineWidth(0.2)
     for (let value = 0; value <= pageWmm; value += 10) {
       doc.strokeColor(value % 50 === 0 ? '#8c8c8c' : '#d8d8d8')
@@ -419,7 +623,7 @@ export async function renderCalibration(module, layout, printer) {
       doc.text(String(value), (value + 0.6) * MM, (pageHmm - 4) * MM, { lineBreak: false })
     }
     for (let value = 0; value <= pageHmm; value += 20) {
-      doc.text(String(value), 2 * MM, (pageHmm - value - 1.2) * MM, { lineBreak: false })
+      doc.text(String(value), 2 * MM, value * MM, { lineBreak: false })
     }
     doc.lineWidth(0.6)
     for (const [cx, cy] of [
@@ -441,20 +645,21 @@ export async function renderCalibration(module, layout, printer) {
         (pageHmm - 17) * MM,
       )
       .text(
-        'Print at 100% (no fit-to-page). Coordinates are millimetres from the top-left corner.',
+        formScan
+          ? 'Print at 100% (no fit-to-page). Coordinates are millimetres from the top-left corner. The form scan is a faint guide only.'
+          : 'Print at 100% (no fit-to-page). Coordinates are millimetres from the top-left corner.',
         15 * MM,
         (pageHmm - 21) * MM,
       )
     doc.save().strokeColor('#3366b3').dash(1.5, { space: 1.5 }).lineWidth(0.3)
     for (const definition of resolvedLayout.fields) {
       const rect = fieldRect(definition, resolvedPrinter)
-      const height = rect.height
-      doc.rect(rect.x * MM, pageHmm * MM - (rect.y + height) * MM, rect.width * MM, height * MM).stroke()
+      doc.rect(rect.x * MM, rect.y * MM, rect.width * MM, rect.height * MM).stroke()
       doc
         .fillColor('#3366b3')
         .font('Helvetica')
         .fontSize(4.5)
-        .text(`${definition.key} (${definition.label})`, (rect.x + 0.5) * MM, (pageHmm - rect.y + 0.6) * MM, {
+        .text(`${definition.key} (${definition.label})`, (rect.x + 0.5) * MM, (rect.y + 0.6) * MM, {
           lineBreak: false,
         })
     }
@@ -487,11 +692,23 @@ export function recentPrintLogs(limit = 20) {
     .all(limit)
 }
 
-export function recordPrint(module, recordId, { user, printer, isReprint, reason, layout }) {
+export function recordPrint(module, recordId, { user, printer, isReprint, reason, layout, mode = 'form', signatories = null }) {
+  const snapshot = Array.isArray(signatories)
+    ? signatories.map((slot) => ({
+        slot: slot.slot,
+        office: slot.office,
+        office_label: slot.officeLabel,
+        term_id: slot.term?.id ?? null,
+        name: slot.term?.fullName ?? null,
+        position: slot.term?.position ?? null,
+        overridden: Boolean(slot.overridden),
+        date: slot.date,
+      }))
+    : null
   db.prepare(
     `INSERT INTO print_logs (module, record_id, printed_by, printed_at, is_reprint, reason, printer_name,
-       offset_x_mm, offset_y_mm, layout_snapshot_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       offset_x_mm, offset_y_mm, layout_snapshot_json, mode, signatories_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     module,
     recordId,
@@ -503,6 +720,8 @@ export function recordPrint(module, recordId, { user, printer, isReprint, reason
     Number(printer.offset_x_mm || 0),
     Number(printer.offset_y_mm || 0),
     JSON.stringify(layoutSnapshot(layout)),
+    mode === 'document' ? 'document' : mode === 'full' ? 'full' : 'form',
+    snapshot ? JSON.stringify(snapshot) : null,
   )
 }
 

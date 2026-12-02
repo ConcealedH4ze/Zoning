@@ -6,23 +6,34 @@ import {
   ArrowUpDown,
   Building2,
   ChevronRight,
+  ClipboardList,
   FileText,
   Plus,
   Search,
   ScrollText,
   SlidersHorizontal,
-  Upload,
   X,
 } from 'lucide-react'
 import { api } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
 import { MODULES } from '../modules.js'
-import { cx, formatDate, formatMoney, formatNumber } from '../lib/format.js'
+import { cx, formatDate, formatMoney, formatNumber, todayISO } from '../lib/format.js'
+import { FOLLOW_UP_STATUSES, FOLLOW_UP_STATUS_LABELS } from '../../../shared/monitoringConditions.js'
 import { Alert, Badge, Button, CardSkeleton, PageHeader, StatusBadge, Pagination } from '../components/ui.jsx'
 import ExportMenu from '../components/ExportMenu.jsx'
 import ImportDialog from '../components/ImportDialog.jsx'
 
-const emptyFilters = { q: '', from: '', to: '', classification_id: '', decision: '', barangay_id: '', imported: '' }
+const emptyFilters = {
+  q: '',
+  from: '',
+  to: '',
+  classification_id: '',
+  decision: '',
+  barangay_id: '',
+  inspector_id: '',
+  follow_up_status: '',
+  imported: '',
+}
 
 function DraftMeta({ row }) {
   if (row.status !== 'draft') return null
@@ -72,6 +83,12 @@ export default function RecordList({ moduleKey }) {
   const config = MODULES[moduleKey]
   const { permissions } = useAuth()
   const canViewZa = Boolean(permissions?.canViewZaFields)
+  // Monitoring inspections stay editable for their own registry; the zoning
+  // registries are read-only for the Monitoring role.
+  const canCreate =
+    moduleKey === 'monitoring'
+      ? Boolean(permissions?.canViewMonitoring)
+      : Boolean(permissions?.canEditRecords)
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const requestedView = searchParams.get('view')
@@ -79,17 +96,20 @@ export default function RecordList({ moduleKey }) {
   // A role without the Complete tab is shown Submitted instead of a blank tab.
   const initialView = requestedView === 'complete' && !canViewZa ? 'submitted' : requestedView
   const [view, setView] = useState(
-    ['drafts', 'complete', 'submitted', 'awaiting', 'mine', 'imported'].includes(initialView) ? initialView : 'all',
+    ['drafts', 'complete', 'submitted', 'awaiting', 'mine', 'imported', 'followup', 'overdue', 'noncompliant'].includes(initialView)
+      ? initialView
+      : 'all',
   )
   const [debouncedQ, setDebouncedQ] = useState('')
-  const [sort, setSort] = useState('date')
-  const [dir, setDir] = useState('desc')
+  const [sort, setSort] = useState(moduleKey === 'monitoring' ? 'date' : 'doc_no')
+  const [dir, setDir] = useState(moduleKey === 'monitoring' ? 'desc' : 'asc')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(25)
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [lookups, setLookups] = useState({ barangays: [], classifications: [] })
+  const [inspectors, setInspectors] = useState([])
   const [reloadKey, setReloadKey] = useState(0)
   const [importOpen, setImportOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
@@ -97,6 +117,8 @@ export default function RecordList({ moduleKey }) {
 
   useEffect(() => {
     hasData.current = false
+    setSort(moduleKey === 'monitoring' ? 'date' : 'doc_no')
+    setDir(moduleKey === 'monitoring' ? 'desc' : 'asc')
   }, [moduleKey])
 
   useEffect(() => {
@@ -124,17 +146,39 @@ export default function RecordList({ moduleKey }) {
     }
   }, [])
 
+  useEffect(() => {
+    if (moduleKey !== 'monitoring') return undefined
+    let alive = true
+    api
+      .get('/monitoring/inspectors')
+      .then((result) => {
+        if (alive) setInspectors(result.inspectors || [])
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [moduleKey])
+
   const queryString = useMemo(() => {
     const params = new URLSearchParams()
     if (debouncedQ) params.set('q', debouncedQ)
     if (filters.from) params.set('from', filters.from)
     if (filters.to) params.set('to', filters.to)
     if (filters.classification_id) params.set('classification_id', filters.classification_id)
-    if (canViewZa && filters.decision) params.set('decision', filters.decision)
+    if ((canViewZa || moduleKey === 'monitoring') && filters.decision) params.set('decision', filters.decision)
     if (filters.barangay_id) params.set('barangay_id', filters.barangay_id)
+    if (moduleKey === 'monitoring' && filters.inspector_id) params.set('inspector_id', filters.inspector_id)
+    if (moduleKey === 'monitoring' && filters.follow_up_status) params.set('follow_up_status', filters.follow_up_status)
     if (view === 'drafts') params.set('status', 'draft')
     if (view === 'complete' || view === 'submitted') params.set('status', 'complete')
     if (view === 'awaiting') params.set('awaitingDecision', '1')
+    if (view === 'followup') params.set('follow_up_status', 'for_follow_up')
+    if (view === 'overdue') params.set('overdue', '1')
+    if (view === 'noncompliant') {
+      params.set('decision', 'Non-compliant')
+      params.set('status', 'complete')
+    }
     if (view === 'mine') {
       params.set('mine', '1')
       params.set('status', 'draft')
@@ -178,7 +222,9 @@ export default function RecordList({ moduleKey }) {
     if (sort === key) setDir((value) => (value === 'asc' ? 'desc' : 'asc'))
     else {
       setSort(key)
-      setDir('desc')
+      // Document numbers read smallest to largest (2026-001, 2026-002, …);
+      // dates and names start with the newest or last.
+      setDir(key === 'doc_no' ? 'asc' : 'desc')
     }
     setPage(1)
   }
@@ -198,13 +244,20 @@ export default function RecordList({ moduleKey }) {
     to: filters.to,
     classification_id: filters.classification_id,
     barangay_id: filters.barangay_id,
-    ...(canViewZa ? { decision: filters.decision } : {}),
+    inspector_id: filters.inspector_id,
+    ...(moduleKey === 'monitoring' ? { follow_up_status: filters.follow_up_status } : {}),
+    ...(canViewZa || moduleKey === 'monitoring' ? { decision: filters.decision } : {}),
     sort,
     dir,
   }
 
-  const docHeader = { lc: 'Decision No.', op: 'Permit No.', zc: 'Certificate No.' }[moduleKey]
-  const EmptyIcon = { lc: FileText, op: Building2, zc: ScrollText }[moduleKey]
+  const docHeader = {
+    lc: 'Decision No.',
+    op: 'Permit No.',
+    zc: 'Certificate No.',
+    monitoring: 'Business',
+  }[moduleKey]
+  const EmptyIcon = { lc: FileText, op: Building2, zc: ScrollText, monitoring: ClipboardList }[moduleKey]
 
   const columns = []
   if (moduleKey === 'lc') {
@@ -225,10 +278,21 @@ export default function RecordList({ moduleKey }) {
             <Link
               to={`/lc/${row.id}`}
               onClick={(event) => event.stopPropagation()}
-              className="font-medium text-[var(--accent)] hover:underline"
+              className={cx(
+                'font-medium hover:underline',
+                row.op_count > 0 ? 'text-[var(--danger)]' : 'text-[var(--accent)]',
+              )}
             >
               {row.doc_no || 'Untitled draft'}
             </Link>
+            {row.op_count > 0 ? (
+              <span
+                className="mt-0.5 flex items-center gap-1 text-[11px] font-semibold text-[var(--danger)]"
+                title="An occupancy permit has been issued against this locational clearance"
+              >
+                OP issued{row.op_count > 1 ? ` (${row.op_count})` : ''}
+              </span>
+            ) : null}
             <DraftMeta row={row} />
           </>
         ),
@@ -249,12 +313,54 @@ export default function RecordList({ moduleKey }) {
         render: (row) => <span className="text-[var(--ink-2)]">{row.classification_name || '—'}</span>,
       },
       {
+        key: 'lot',
+        label: 'Lot No.',
+        sort: 'lot',
+        className: 'hidden md:table-cell',
+        render: (row) => (
+          <span className="block max-w-[120px] truncate text-[var(--ink-2)]" title={row.lot_no || ''}>
+            {row.lot_no || '—'}
+          </span>
+        ),
+      },
+      {
+        key: 'title',
+        label: 'OCT / TCT / TD No.',
+        sort: 'title',
+        className: 'hidden xl:table-cell',
+        render: (row) => (
+          <span className="block max-w-[160px] truncate text-[var(--ink-2)]" title={row.oct_tct_td_no || ''}>
+            {row.oct_tct_td_no || '—'}
+          </span>
+        ),
+      },
+      {
         key: 'area',
-        label: 'Area (sq. m.)',
+        label: 'Land Area (sq. m.)',
         sort: 'area',
         align: 'right',
         className: 'hidden xl:table-cell',
         render: (row) => <span className="tabular-nums text-[var(--ink-2)]">{formatNumber(row.land_area)}</span>,
+      },
+      {
+        key: 'building_coverage',
+        label: 'Bldg. Coverage (sq. m.)',
+        sort: 'building_coverage',
+        align: 'right',
+        className: 'hidden xl:table-cell',
+        render: (row) => (
+          <span className="tabular-nums text-[var(--ink-2)]">{formatNumber(row.building_coverage)}</span>
+        ),
+      },
+      {
+        key: 'gross_area',
+        label: 'GFA (sq. m.)',
+        sort: 'gross_area',
+        align: 'right',
+        className: 'hidden xl:table-cell',
+        render: (row) => (
+          <span className="tabular-nums text-[var(--ink-2)]">{formatNumber(row.gross_area)}</span>
+        ),
       },
       ...(canViewZa
         ? [
@@ -280,18 +386,32 @@ export default function RecordList({ moduleKey }) {
         key: 'doc_no',
         label: docHeader,
         sort: 'doc_no',
-        render: (row) => (
-          <>
-            <Link
-              to={`/op/${row.id}`}
-              onClick={(event) => event.stopPropagation()}
-              className="font-medium text-[var(--accent)] hover:underline"
-            >
-              {row.doc_no || 'Untitled draft'}
-            </Link>
-            <DraftMeta row={row} />
-          </>
-        ),
+        render: (row) => {
+          const hasLinkedLc = Boolean(row.lc_id && !row.manual_override)
+          return (
+            <>
+              <Link
+                to={`/op/${row.id}`}
+                onClick={(event) => event.stopPropagation()}
+                className={cx(
+                  'font-medium hover:underline',
+                  hasLinkedLc ? 'text-sky-700' : 'text-[var(--accent)]',
+                )}
+              >
+                {row.doc_no || 'Untitled draft'}
+              </Link>
+              {hasLinkedLc ? (
+                <span
+                  className="mt-0.5 flex items-center gap-1 text-[11px] font-semibold text-sky-700"
+                  title={`Linked to Locational Clearance ${row.linked_lc_doc_no || row.lc_no || ''}`}
+                >
+                  LC issued
+                </span>
+              ) : null}
+              <DraftMeta row={row} />
+            </>
+          )
+        },
       },
       {
         key: 'date',
@@ -319,7 +439,7 @@ export default function RecordList({ moduleKey }) {
         render: (row) => <span className="tabular-nums font-medium">{formatMoney(row.amount_paid)}</span>,
       },
     )
-  } else {
+  } else if (moduleKey === 'zc') {
     columns.push(
       {
         key: 'doc_no',
@@ -366,12 +486,44 @@ export default function RecordList({ moduleKey }) {
         render: (row) => <span className="text-[var(--ink-2)]">{row.classification_name || '—'}</span>,
       },
       {
+        key: 'lot',
+        label: 'Lot No.',
+        sort: 'lot',
+        className: 'hidden lg:table-cell',
+        render: (row) => (
+          <span className="block max-w-[120px] truncate text-[var(--ink-2)]" title={row.lot_no || ''}>
+            {row.lot_no || '—'}
+          </span>
+        ),
+      },
+      {
+        key: 'title',
+        label: 'OCT / TCT / TD No.',
+        sort: 'title',
+        className: 'hidden xl:table-cell',
+        render: (row) => (
+          <span className="block max-w-[160px] truncate text-[var(--ink-2)]" title={row.oct_tct_td_no || ''}>
+            {row.oct_tct_td_no || '—'}
+          </span>
+        ),
+      },
+      {
         key: 'area',
         label: 'Total area',
         sort: 'area',
         align: 'right',
         className: 'hidden xl:table-cell',
         render: (row) => <span className="tabular-nums text-[var(--ink-2)]">{formatNumber(row.total_area)}</span>,
+      },
+      {
+        key: 'classify_area',
+        label: 'Area to classify',
+        sort: 'classify_area',
+        align: 'right',
+        className: 'hidden xl:table-cell',
+        render: (row) => (
+          <span className="tabular-nums text-[var(--ink-2)]">{formatNumber(row.area_to_classify)}</span>
+        ),
       },
       {
         key: 'amount',
@@ -381,18 +533,151 @@ export default function RecordList({ moduleKey }) {
         render: (row) => <span className="tabular-nums font-medium">{formatMoney(row.amount_paid)}</span>,
       },
     )
+  } else {
+    columns.push(
+      {
+        key: 'date',
+        label: 'Inspection Date',
+        sort: 'date',
+        className: 'whitespace-nowrap',
+        render: (row) => <span className="text-[var(--ink-2)]">{formatDate(row.inspection_date)}</span>,
+      },
+      {
+        key: 'business',
+        label: 'Business',
+        sort: 'business',
+        render: (row) => (
+          <>
+            <Link
+              to={`/monitoring/${row.id}`}
+              onClick={(event) => event.stopPropagation()}
+              className="font-medium text-[var(--accent)] hover:underline"
+            >
+              {row.business_name || 'Untitled draft'}
+            </Link>
+            <DraftMeta row={row} />
+          </>
+        ),
+      },
+      {
+        key: 'owner',
+        label: 'Business Owner',
+        sort: 'owner',
+        render: (row) => <span className="block max-w-[230px] truncate">{row.business_owner || '—'}</span>,
+      },
+      {
+        key: 'location',
+        label: 'Location',
+        sort: 'location',
+        className: 'hidden lg:table-cell',
+        render: (row) => <span className="block max-w-[190px] truncate text-[var(--ink-2)]">{row.location || '—'}</span>,
+      },
+      {
+        key: 'lot',
+        label: 'Lot No.',
+        className: 'hidden md:table-cell',
+        render: (row) => <span className="text-[var(--ink-2)]">{row.lot_no || '—'}</span>,
+      },
+      {
+        key: 'title',
+        label: 'OCT / TCT / TD No.',
+        className: 'hidden xl:table-cell',
+        render: (row) => (
+          <span className="block max-w-[160px] truncate text-[var(--ink-2)]" title={row.oct_tct_td_no || ''}>
+            {row.oct_tct_td_no || '—'}
+          </span>
+        ),
+      },
+      {
+        key: 'decision',
+        label: 'Decision',
+        sort: 'decision',
+        render: (row) => <StatusBadge status={row.decision} />,
+      },
+      {
+        key: 'remarks',
+        label: 'Remarks',
+        render: (row) => {
+          const singleLine = String(row.remarks ?? '').replace(/\s+/g, ' ').trim()
+          if (!singleLine) return <span className="text-[var(--ink-2)]">—</span>
+          return (
+            <span className="block max-w-[220px] truncate text-[var(--ink-2)]" title={singleLine}>
+              {singleLine}
+            </span>
+          )
+        },
+      },
+      {
+        key: 'inspector',
+        label: 'Inspector',
+        sort: 'inspector',
+        render: (row) => <span className="text-[var(--ink-2)]">{row.inspector_name || '—'}</span>,
+      },
+      {
+        key: 'follow_up_status',
+        label: 'Follow-up',
+        sort: 'follow_up_status',
+        className: 'hidden xl:table-cell',
+        render: (row) => {
+          if (!row.follow_up_status) return <span className="text-[var(--ink-3)]">—</span>
+          const isOverdue =
+            row.follow_up_status === 'for_follow_up' && row.follow_up_date && row.follow_up_date < todayISO()
+          const tone = isOverdue
+            ? 'denied'
+            : row.follow_up_status === 'for_follow_up'
+              ? 'warn'
+              : row.follow_up_status === 'resolved'
+                ? 'granted'
+                : 'neutral'
+          return (
+            <Badge tone={tone}>
+              {FOLLOW_UP_STATUS_LABELS[row.follow_up_status] || row.follow_up_status}
+            </Badge>
+          )
+        },
+      },
+      {
+        key: 'follow_up',
+        label: 'Due',
+        sort: 'follow_up',
+        className: 'hidden xl:table-cell whitespace-nowrap',
+        render: (row) => {
+          if (!row.follow_up_date) return <span className="text-[var(--ink-3)]">—</span>
+          const isOverdue = row.follow_up_status === 'for_follow_up' && row.follow_up_date < todayISO()
+          return (
+            <span className={isOverdue ? 'font-medium text-[var(--danger)]' : 'text-[var(--ink-2)]'}>
+              {formatDate(row.follow_up_date)}
+            </span>
+          )
+        },
+      },
+      {
+        key: 'source',
+        label: 'Monitored record',
+        sort: 'source',
+        className: 'hidden xl:table-cell whitespace-nowrap',
+        render: (row) => <span className="text-[var(--ink-2)]">{row.source_label || '—'}</span>,
+      },
+    )
   }
 
   const summary = data?.summary || { count: 0, draftCount: 0, completeCount: 0, totalCollection: 0 }
   const views = [
     ['all', 'All', summary.count],
+    ...(moduleKey === 'monitoring'
+      ? [
+          ['followup', 'For follow-up', summary.forFollowUp ?? 0],
+          ['overdue', 'Overdue', summary.overdue ?? 0],
+          ['noncompliant', 'Non-compliant', summary.nonCompliant ?? 0],
+        ]
+      : []),
     ['drafts', 'Not finished', summary.draftCount],
-    ['complete', canViewZa ? 'Complete' : 'Sent to ZA', summary.completeCount],
+    ['complete', canViewZa || moduleKey === 'monitoring' ? 'Complete' : 'Sent to ZA', summary.completeCount],
     ...(canViewZa && config.decisionField
       ? [['awaiting', 'Awaiting decision', summary.awaitingDecision ?? 0]]
       : []),
     ['mine', 'My drafts', null],
-    ['imported', 'Imported', null],
+    ...(moduleKey === 'monitoring' ? [] : [['imported', 'Imported', null]]),
   ]
 
   return (
@@ -403,15 +688,18 @@ export default function RecordList({ moduleKey }) {
         description={config.description}
         actions={
           <>
-            {permissions?.canImport ? (
-              <Button variant="secondary" onClick={() => setImportOpen(true)}>
-                <Upload size={15} /> Import
-              </Button>
+            <ExportMenu
+              moduleKey={moduleKey}
+              params={exportParams}
+              canImport={Boolean(permissions?.canImport && moduleKey !== 'monitoring')}
+              canExport={Boolean(permissions?.canExport)}
+              onImport={() => setImportOpen(true)}
+            />
+            {canCreate ? (
+              <Link to={`${config.path}/new`} className="btn btn-primary">
+                <Plus size={15} /> New {config.short}
+              </Link>
             ) : null}
-            {permissions?.canExport ? <ExportMenu moduleKey={moduleKey} params={exportParams} /> : null}
-            <Link to={`${config.path}/new`} className="btn btn-primary">
-              <Plus size={15} /> New {config.short}
-            </Link>
           </>
         }
       />
@@ -513,7 +801,7 @@ export default function RecordList({ moduleKey }) {
             />
           </div>
 
-          {moduleKey !== 'op' ? (
+          {moduleKey === 'lc' || moduleKey === 'zc' ? (
             <>
               <div>
                 <label className="mb-1 block text-[11.5px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="barangay">
@@ -528,7 +816,7 @@ export default function RecordList({ moduleKey }) {
                   <option value="">All barangays</option>
                   {lookups.barangays.map((barangay) => (
                     <option key={barangay.id} value={barangay.id}>
-                      {barangay.number} · {barangay.name}
+                      {barangay.number ? `${barangay.number} · ${barangay.name}` : barangay.name}
                     </option>
                   ))}
                 </select>
@@ -555,6 +843,65 @@ export default function RecordList({ moduleKey }) {
             </>
           ) : null}
 
+          {moduleKey === 'monitoring' ? (
+            <>
+              <div>
+                <label className="mb-1 block text-[11.5px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="inspector">
+                  Inspector
+                </label>
+                <select
+                  id="inspector"
+                  className="input input-sm w-[170px]"
+                  value={filters.inspector_id}
+                  onChange={(event) => updateFilter('inspector_id', event.target.value)}
+                >
+                  <option value="">All inspectors</option>
+                  {inspectors.map((inspector) => (
+                    <option key={inspector.id} value={inspector.id}>
+                      {inspector.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11.5px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="follow_up_status">
+                  Follow-up
+                </label>
+                <select
+                  id="follow_up_status"
+                  className="input input-sm w-[175px]"
+                  value={filters.follow_up_status}
+                  onChange={(event) => updateFilter('follow_up_status', event.target.value)}
+                >
+                  <option value="">All statuses</option>
+                  {FOLLOW_UP_STATUSES.map((statusKey) => (
+                    <option key={statusKey} value={statusKey}>
+                      {FOLLOW_UP_STATUS_LABELS[statusKey]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </>
+          ) : null}
+
+          {moduleKey === 'monitoring' ? (
+            <div>
+              <label className="mb-1 block text-[11.5px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="decision">
+                Decision
+              </label>
+              <select
+                id="decision"
+                className="input input-sm w-[160px]"
+                value={filters.decision}
+                onChange={(event) => updateFilter('decision', event.target.value)}
+              >
+                <option value="">All</option>
+                <option value="Compliant">Compliant</option>
+                <option value="Non-compliant">Non-compliant</option>
+              </select>
+            </div>
+          ) : null}
+
           {moduleKey === 'lc' && canViewZa ? (
             <div>
               <label className="mb-1 block text-[11.5px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="decision">
@@ -573,20 +920,22 @@ export default function RecordList({ moduleKey }) {
             </div>
           ) : null}
 
-          <div>
-            <label className="mb-1 block text-[11.5px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="imported">
-              Imported
-            </label>
-            <label className="flex h-8 items-center gap-1.5 cursor-pointer text-[12.5px] text-[var(--ink-2)]">
-              <input
-                id="imported"
-                type="checkbox"
-                checked={filters.imported === '1'}
-                onChange={(event) => updateFilter('imported', event.target.checked ? '1' : '')}
-              />
-              Imported only
-            </label>
-          </div>
+          {moduleKey !== 'monitoring' ? (
+            <div>
+              <label className="mb-1 block text-[11.5px] font-semibold uppercase tracking-[0.1em] text-[var(--ink-3)]" htmlFor="imported">
+                Imported
+              </label>
+              <label className="flex h-8 items-center gap-1.5 cursor-pointer text-[12.5px] text-[var(--ink-2)]">
+                <input
+                  id="imported"
+                  type="checkbox"
+                  checked={filters.imported === '1'}
+                  onChange={(event) => updateFilter('imported', event.target.checked ? '1' : '')}
+                />
+                Imported only
+              </label>
+            </div>
+          ) : null}
 
           {activeFilters ? (
             <Button variant="ghost" size="sm" onClick={resetFilters} className="text-[var(--ink-3)]">
@@ -716,12 +1065,13 @@ export default function RecordList({ moduleKey }) {
                   <span>
                     {data?.total ?? summary.count} {(data?.total ?? summary.count) === 1 ? 'record' : 'records'}
                   </span>
-                  {moduleKey === 'lc' ? (
+                  {moduleKey !== 'monitoring' ? (
                     <>
                       <span className="text-[var(--border-strong)]">·</span>
                       <span className="font-medium text-[var(--ink)]">
-                        Total collection: {formatMoney(summary.totalCollection)}
+                        {config.short} collection: {formatMoney(summary.totalCollection)}
                       </span>
+                      <span className="text-[11.5px] text-[var(--ink-3)]">OR check in Reports</span>
                     </>
                   ) : null}
                 </div>
@@ -731,7 +1081,7 @@ export default function RecordList({ moduleKey }) {
         )}
       </div>
 
-      {permissions?.canImport ? (
+      {permissions?.canImport && moduleKey !== 'monitoring' ? (
         <ImportDialog
           open={importOpen}
           onClose={() => setImportOpen(false)}

@@ -1,10 +1,10 @@
 import { RefreshCw, Save } from 'lucide-react'
-import { formatDateTime } from '../lib/format.js'
+import { formatDateTime, humanFieldLabel } from '../lib/format.js'
 import { Modal } from './Modal.jsx'
 import { Alert, Button } from './ui.jsx'
 
 export default function ConflictDialog({ conflict, fieldLabels = {}, onClose, onReload, onKeepMine }) {
-  const fields = (conflict?.conflicts || []).map((item) => fieldLabels[item.field] || item.field)
+  const fields = (conflict?.conflicts || []).map((item) => fieldLabels[item.field] || humanFieldLabel(item.field))
   const person = conflict?.changedBy || 'another user'
   return (
     <Modal

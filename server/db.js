@@ -56,6 +56,7 @@ export function roleLabels() {
 }
 
 export function barangayLabel(row) {
-  if (!row || !row.brgy_no) return null
-  return `Brgy. ${row.brgy_no} \u2013 ${row.brgy_name}`
+  if (!row || !row.brgy_name) return null
+  // The number is optional: some places are recorded by name only.
+  return row.brgy_no ? `Brgy. ${row.brgy_no} \u2013 ${row.brgy_name}` : `Brgy. ${row.brgy_name}`
 }

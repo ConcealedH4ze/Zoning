@@ -23,7 +23,8 @@ export default defineConfig({
     strictPort: true,
     fs: { allow: [rootDir] },
     proxy: {
-      '/api': 'http://127.0.0.1:8080',
+      // The browser tests run the API on another port; normal development keeps 8080.
+      '/api': process.env.VITE_API_TARGET || 'http://127.0.0.1:8080',
     },
   },
 })

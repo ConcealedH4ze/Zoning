@@ -1,16 +1,19 @@
 import express from 'express'
 import { db } from '../db.js'
-import { config } from '../config.js'
+import { config, qrBaseUrl } from '../config.js'
 import { recordAudit } from '../audit.js'
 import {
   createSession,
   destroySession,
+  destroyUserSessions,
   hashPassword,
   publicUser,
   requireAuth,
   userCount,
   verifyPassword,
 } from '../auth.js'
+import { passwordProblem } from '../passwords.js'
+import { passwordReused, rememberPassword } from '../passwordHistory.js'
 import { SELF_REGISTER_ROLES } from '../../shared/schemas.js'
 import { HttpError, nowIso, wrap } from '../util.js'
 
@@ -18,18 +21,65 @@ const router = express.Router()
 
 const usernamePattern = /^[A-Za-z0-9._-]{3,40}$/
 
+// Failed sign-ins are counted in memory: five for an account, fifty for one
+// address (so one shared office PC cannot be used to spray many accounts).
+const FAILURE_WINDOW_MS = 10 * 60_000
+const LOCKOUT_MS = 10 * 60_000
+const MAX_ACCOUNT_FAILURES = 5
+const MAX_ADDRESS_FAILURES = 50
+const attempts = new Map()
+
+function readAttempt(key) {
+  const entry = attempts.get(key)
+  if (!entry) return null
+  if (entry.lockedUntil && entry.lockedUntil > Date.now()) return entry
+  if (!entry.lockedUntil && Date.now() - entry.firstAt > FAILURE_WINDOW_MS) {
+    attempts.delete(key)
+    return null
+  }
+  return entry
+}
+
+function noteFailure(key) {
+  const now = Date.now()
+  const entry = readAttempt(key) || { count: 0, firstAt: now, lockedUntil: 0 }
+  entry.count += 1
+  attempts.set(key, entry)
+  return entry
+}
+
+function lockSeconds(key, limit) {
+  const entry = readAttempt(key)
+  if (!entry) return 0
+  if (entry.lockedUntil && entry.lockedUntil > Date.now()) return Math.ceil((entry.lockedUntil - Date.now()) / 1000)
+  if (entry.count >= limit) {
+    entry.lockedUntil = Date.now() + LOCKOUT_MS
+    attempts.set(key, entry)
+    return Math.ceil(LOCKOUT_MS / 1000)
+  }
+  return 0
+}
+
+function clearAttempts(...keys) {
+  for (const key of keys) attempts.delete(key)
+}
+
+export function resetLoginAttempts() {
+  attempts.clear()
+}
+
 function validateRegistration(body, isFirst = false) {
   const name = String(body?.name || '').trim()
   const username = String(body?.username || '').trim()
   const password = String(body?.password || '')
-  const role = String(body?.role || (isFirst ? 'it_admin' : 'encoder'))
+  const role = String(body?.role || (isFirst ? 'za' : 'encoder'))
   const fieldErrors = {}
   if (name.length < 2) fieldErrors.name = 'Enter your full name.'
   if (name.length > 80) fieldErrors.name = 'Name is too long.'
   if (!usernamePattern.test(username)) fieldErrors.username = 'Use 3–40 letters, numbers, dots, dashes or underscores.'
-  if (password.length < 8) fieldErrors.password = 'Use at least 8 characters.'
-  if (password.length > 128) fieldErrors.password = 'Password is too long.'
-  const allowed = isFirst ? [...SELF_REGISTER_ROLES, 'it_admin', 'admin'] : SELF_REGISTER_ROLES
+  const passwordIssue = passwordProblem(password, { username, name })
+  if (passwordIssue) fieldErrors.password = passwordIssue
+  const allowed = isFirst ? [...SELF_REGISTER_ROLES, 'admin'] : SELF_REGISTER_ROLES
   if (!allowed.includes(role)) fieldErrors.role = 'Choose the role you perform.'
   if (Object.keys(fieldErrors).length) {
     throw new HttpError(422, 'Please check the highlighted fields.', { code: 'validation', fieldErrors })
@@ -37,16 +87,27 @@ function validateRegistration(body, isFirst = false) {
   return { name, username, password, role }
 }
 
+// The first account may be the Zoning Administrator (the default for an empty
+// office) or a system administrator, who is the only one able to approve staff.
+const SETUP_ROLES = ['za', 'admin']
+const ROLE_LABELS = { za: 'Zoning Administrator', admin: 'Administrator' }
+
 router.get(
   '/setup',
   wrap(async (req, res) => {
     const count = userCount()
-    const placeholders = SELF_REGISTER_ROLES.map(() => '?').join(', ')
+    const allowed = count === 0 ? SETUP_ROLES : SELF_REGISTER_ROLES
+    const placeholders = allowed.map(() => '?').join(', ')
     const roles = db
       .prepare(`SELECT slug, label FROM roles WHERE slug IN (${placeholders})`)
-      .all(...SELF_REGISTER_ROLES)
-      .sort((a, b) => SELF_REGISTER_ROLES.indexOf(a.slug) - SELF_REGISTER_ROLES.indexOf(b.slug))
-    res.json({ needsSetup: count === 0, userCount: count, roles })
+      .all(...allowed)
+      .sort((a, b) => allowed.indexOf(a.slug) - allowed.indexOf(b.slug))
+    res.json({
+      needsSetup: count === 0,
+      userCount: count,
+      roles,
+      defaultRole: count === 0 ? 'za' : SELF_REGISTER_ROLES[0],
+    })
   }),
 )
 
@@ -60,7 +121,7 @@ router.post(
     if (existing) {
       throw new HttpError(409, 'That username is already taken.', { code: 'duplicate_username' })
     }
-    const targetRole = first ? (req.body?.role === 'admin' ? 'admin' : 'it_admin') : role
+    const targetRole = first ? (SETUP_ROLES.includes(role) ? role : 'za') : role
     const now = nowIso()
     const hash = await hashPassword(password)
     const info = db
@@ -80,8 +141,8 @@ router.post(
     recordAudit({ entityType: 'user', entityId: id, action: 'register', userId: id })
 
     if (first) {
-      await createSession(res, id)
-      const label = targetRole === 'it_admin' ? 'IT Administrator' : 'Administrator'
+      await createSession(res, id, req)
+      const label = ROLE_LABELS[targetRole] || 'Administrator'
       res.status(201).json({
         status: 'active',
         message: `${label} account created.`,
@@ -104,6 +165,16 @@ router.post(
     if (!username || !password) {
       throw new HttpError(422, 'Enter your username and password.')
     }
+    const address = String(req.ip || req.socket?.remoteAddress || 'unknown')
+    const accountKey = `account:${username.toLowerCase()}`
+    const addressKey = `address:${address}`
+    const lockedFor = lockSeconds(accountKey, MAX_ACCOUNT_FAILURES) || lockSeconds(addressKey, MAX_ADDRESS_FAILURES)
+    if (lockedFor > 0) {
+      throw new HttpError(429, `Too many failed sign-in attempts. Try again in ${Math.ceil(lockedFor / 60)} minute(s).`, {
+        code: 'locked',
+        retryAfterSeconds: lockedFor,
+      })
+    }
     const row = db
       .prepare(
         `SELECT u.*, r.label AS role_label, ru.name AS password_reset_by_name
@@ -114,8 +185,33 @@ router.post(
       .get(username.toLowerCase())
     const valid = row ? await verifyPassword(password, row.password_hash) : false
     if (!row || !valid) {
+      noteFailure(accountKey)
+      const addressEntry = noteFailure(addressKey)
+      const accountEntry = readAttempt(accountKey)
+      recordAudit({
+        entityType: 'user',
+        entityId: row?.id || 0,
+        action: 'login_failed',
+        field: 'username',
+        newValue: username,
+        userId: null,
+      })
+      if (accountEntry.count >= MAX_ACCOUNT_FAILURES) {
+        recordAudit({ entityType: 'user', entityId: row?.id || 0, action: 'login_locked', field: 'username', newValue: username, userId: null })
+        throw new HttpError(429, `Too many failed sign-in attempts. Try again in ${Math.ceil(LOCKOUT_MS / 60_000)} minutes.`, {
+          code: 'locked',
+          retryAfterSeconds: Math.ceil(LOCKOUT_MS / 1000),
+        })
+      }
+      if (addressEntry.count >= MAX_ADDRESS_FAILURES) {
+        throw new HttpError(429, 'Too many failed sign-in attempts from this computer. Try again later.', {
+          code: 'locked',
+          retryAfterSeconds: Math.ceil(LOCKOUT_MS / 1000),
+        })
+      }
       throw new HttpError(401, 'Incorrect username or password.', { code: 'bad_credentials' })
     }
+    clearAttempts(accountKey, addressKey)
     if (row.status === 'pending') {
       throw new HttpError(403, 'This account is waiting for administrator approval.', { code: 'pending' })
     }
@@ -123,7 +219,7 @@ router.post(
       throw new HttpError(403, 'This account has been disabled. Contact the administrator.', { code: 'disabled' })
     }
     db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(nowIso(), row.id)
-    await createSession(res, row.id)
+    await createSession(res, row.id, req)
     res.json({ user: publicUser(row), sessionIdleMinutes: config.sessionIdleMinutes })
   }),
 )
@@ -137,6 +233,17 @@ router.post(
 )
 
 router.post(
+  '/logout-all',
+  requireAuth,
+  wrap(async (req, res) => {
+    destroyUserSessions(req.user.id)
+    destroySession(req, res)
+    recordAudit({ entityType: 'user', entityId: req.user.id, action: 'logout_all', userId: req.user.id })
+    res.json({ ok: true })
+  }),
+)
+
+router.post(
   '/change-password',
   requireAuth,
   wrap(async (req, res) => {
@@ -144,8 +251,9 @@ router.post(
     const newPassword = String(req.body?.newPassword || '')
     const fieldErrors = {}
     if (!currentPassword) fieldErrors.currentPassword = 'Enter your current password.'
-    if (newPassword.length < 8) fieldErrors.newPassword = 'Use at least 8 characters.'
-    if (newPassword.length > 128) fieldErrors.newPassword = 'Password is too long.'
+    const passwordIssue = passwordProblem(newPassword, { username: req.user.username, name: req.user.name })
+    if (passwordIssue) fieldErrors.newPassword = passwordIssue
+    else if (newPassword === currentPassword) fieldErrors.newPassword = 'Choose a password you have not used here.'
     if (Object.keys(fieldErrors).length) {
       throw new HttpError(422, 'Please check the highlighted fields.', { code: 'validation', fieldErrors })
     }
@@ -156,6 +264,13 @@ router.post(
         fieldErrors: { currentPassword: 'Your current password is incorrect.' },
       })
     }
+    if (await passwordReused(req.user.id, newPassword)) {
+      throw new HttpError(422, 'Please check the highlighted fields.', {
+        code: 'validation',
+        fieldErrors: { newPassword: 'Choose a password you have not used here.' },
+      })
+    }
+    rememberPassword(req.user.id, row.password_hash)
     const hash = await hashPassword(newPassword)
     db.prepare(
       'UPDATE users SET password_hash = ?, must_change_password = 0, password_changed_at = ?, updated_at = ? WHERE id = ?',
@@ -178,7 +293,7 @@ router.get(
   wrap(async (req, res) => {
     res.json({
       user: req.user,
-      baseUrl: config.baseUrl || `${req.protocol}://${req.get('host')}`,
+      baseUrl: qrBaseUrl(req),
       // The client counts down to the same idle limit the server enforces.
       sessionIdleMinutes: config.sessionIdleMinutes,
     })

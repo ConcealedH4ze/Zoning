@@ -6,9 +6,11 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
+  ClipboardList,
   Contrast,
   FileText,
   HelpCircle,
+  Inbox,
   KeyRound,
   LayoutDashboard,
   LogOut,
@@ -23,6 +25,7 @@ import {
   Users,
   X,
 } from 'lucide-react'
+import { api } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
 import { useTheme } from '../lib/theme.jsx'
 import { TEXT_SIZES, useDisplay } from '../lib/display.jsx'
@@ -69,16 +72,45 @@ const recordWorkspace = [
   { to: '/lc', label: 'Locational Clearance', icon: FileText },
   { to: '/op', label: 'Occupancy Permit', icon: Building2 },
   { to: '/zc', label: 'Zoning Certificate', icon: ScrollText },
+  { to: '/monitoring', label: 'Monitoring', icon: ClipboardList },
   { to: '/reports', label: 'Reports', icon: BarChart3 },
-  { to: '/printing', label: 'Printing', icon: Printer },
+  { to: '/signatories', label: 'Signatories', icon: ClipboardCheck },
 ]
 
 const adminWorkspace = [{ to: '/admin', label: 'Admin home', icon: LayoutDashboard, end: true }]
 
 function SidebarContent({ onNavigate, onChangePassword, collapsed = false, onToggleCollapse }) {
-  const { user, logout } = useAuth()
+  const { user, logout, logoutEverywhere } = useAuth()
   const navigate = useNavigate()
   const [query, setQuery] = useState('')
+  const [pendingUsers, setPendingUsers] = useState(0)
+  const canManageUsers = Boolean(user?.permissions?.canManageUsers)
+
+  useEffect(() => {
+    if (!canManageUsers) {
+      setPendingUsers(0)
+      return undefined
+    }
+    let alive = true
+    const refresh = () => {
+      api
+        .get('/users/pending-count')
+        .then((result) => {
+          if (alive) setPendingUsers(Number(result?.count || 0))
+        })
+        .catch(() => {})
+    }
+    refresh()
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') refresh()
+    }, 30000)
+    window.addEventListener('zoning:users-changed', refresh)
+    return () => {
+      alive = false
+      clearInterval(timer)
+      window.removeEventListener('zoning:users-changed', refresh)
+    }
+  }, [canManageUsers])
   const { dark, toggle } = useTheme()
   const { textSize, setTextSize, contrast, toggleContrast } = useDisplay()
   const textSizeIndex = Math.max(
@@ -87,13 +119,16 @@ function SidebarContent({ onNavigate, onChangePassword, collapsed = false, onTog
   )
   const nextTextSize = TEXT_SIZES[(textSizeIndex + 1) % TEXT_SIZES.length]
   const workspace = user?.permissions?.canViewRecords
-    ? recordWorkspace.filter((item) => item.to !== '/printing' || user?.permissions?.canTunePrintLayout)
+    ? recordWorkspace.filter(
+        (item) =>
+          (item.to !== '/signatories' || user?.permissions?.canTunePrintLayout) &&
+          (item.to !== '/monitoring' || user?.permissions?.canViewMonitoring),
+      )
     : adminWorkspace
   const itemProps = (label) => (collapsed ? { title: label, 'aria-label': label } : {})
   const hasAdminLinks = Boolean(
     user?.permissions?.canManageUsers || user?.permissions?.canViewAdminAudit || user?.permissions?.canAccessSettings,
   )
-  const canReview = user?.permissions?.canReviewIssues
 
   return (
     <>
@@ -171,40 +206,32 @@ function SidebarContent({ onNavigate, onChangePassword, collapsed = false, onTog
           ))}
         </div>
 
-        <div className="mt-3 border-t border-[var(--border)] pt-3">
-          {canReview ? (
-            <NavLink
-              to="/review"
-              onClick={onNavigate}
-              className={({ isActive }) => cx('nav-item', collapsed && 'justify-center', isActive && 'active')}
-              {...itemProps('Review queue')}
-            >
-              <ClipboardCheck size={17} strokeWidth={1.8} />
-              {collapsed ? null : <span>Review queue</span>}
-            </NavLink>
-          ) : null}
-          <NavLink
-            to="/help"
-            onClick={onNavigate}
-            className={({ isActive }) => cx('nav-item', collapsed && 'justify-center', isActive && 'active')}
-            {...itemProps('Help & cheat sheet')}
-          >
-            <HelpCircle size={17} strokeWidth={1.8} />
-            {collapsed ? null : <span>Help &amp; cheat sheet</span>}
-          </NavLink>
-        </div>
-
         {hasAdminLinks ? (
           <div className="mt-3 space-y-0.5 border-t border-[var(--border)] pt-3">
             {user?.permissions?.canManageUsers ? (
               <NavLink
                 to="/users"
                 onClick={onNavigate}
-                className={({ isActive }) => cx('nav-item', collapsed && 'justify-center', isActive && 'active')}
-                {...itemProps('Users')}
+                className={({ isActive }) => cx('nav-item relative', collapsed && 'justify-center', isActive && 'active')}
+                {...itemProps(pendingUsers > 0 ? `Users (${pendingUsers} pending)` : 'Users')}
               >
                 <Users size={17} strokeWidth={1.8} />
-                {collapsed ? null : <span>Users</span>}
+                {collapsed ? (
+                  pendingUsers > 0 ? (
+                    <span className="absolute right-1.5 top-1 grid min-w-[16px] place-items-center rounded-full bg-[var(--warn)] px-1 text-[10px] font-semibold leading-4 tabular-nums text-white">
+                      {pendingUsers}
+                    </span>
+                  ) : null
+                ) : (
+                  <>
+                    <span>Users</span>
+                    {pendingUsers > 0 ? (
+                      <span className="ml-auto rounded-full bg-[var(--warn-soft)] px-1.5 py-0.5 text-[11px] font-semibold leading-none tabular-nums text-[var(--warn)]">
+                        {pendingUsers}
+                      </span>
+                    ) : null}
+                  </>
+                )}
               </NavLink>
             ) : null}
             {user?.permissions?.canViewAdminAudit ? (
@@ -279,9 +306,26 @@ function SidebarContent({ onNavigate, onChangePassword, collapsed = false, onTog
             >
               {initials(user?.name || '')}
             </span>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={logoutEverywhere}
+              aria-label="Sign out of every device"
+              title="Sign out of every device"
+            >
+              <ShieldCheck size={15} />
+            </button>
             <button type="button" className="icon-btn" onClick={logout} aria-label="Sign out" title="Sign out">
               <LogOut size={15} />
             </button>
+            <NavLink
+              to="/help"
+              onClick={onNavigate}
+              className={({ isActive }) => cx('nav-item justify-center', isActive && 'active')}
+              {...itemProps('Help & cheat sheet')}
+            >
+              <HelpCircle size={17} strokeWidth={1.8} />
+            </NavLink>
           </div>
         ) : (
           <>
@@ -348,9 +392,28 @@ function SidebarContent({ onNavigate, onChangePassword, collapsed = false, onTog
                 <p className="truncate text-[13.5px] font-medium text-[var(--ink)]">{user?.name}</p>
                 <p className="truncate text-[11.5px] text-[var(--ink-3)]">{user?.roleLabel}</p>
               </div>
+              <button
+                type="button"
+                className="icon-btn shrink-0"
+                onClick={logoutEverywhere}
+                aria-label="Sign out of every device"
+                title="Sign out of every device"
+              >
+                <ShieldCheck size={15} />
+              </button>
               <button type="button" className="icon-btn shrink-0" onClick={logout} aria-label="Sign out" title="Sign out">
                 <LogOut size={15} />
               </button>
+            </div>
+            <div className="mt-1 border-t border-[var(--border)] pt-1.5">
+              <NavLink
+                to="/help"
+                onClick={onNavigate}
+                className={({ isActive }) => cx('nav-item', isActive && 'active')}
+              >
+                <HelpCircle size={17} strokeWidth={1.8} />
+                <span>Help &amp; cheat sheet</span>
+              </NavLink>
             </div>
           </>
         )}
@@ -360,10 +423,36 @@ function SidebarContent({ onNavigate, onChangePassword, collapsed = false, onTog
 }
 
 export default function Shell() {
+  const { user } = useAuth()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [passwordOpen, setPasswordOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(initialCollapsed)
+  const [inboxCount, setInboxCount] = useState(0)
   const location = useLocation()
+  const isZa = user?.role === 'za'
+  const canReview = Boolean(user?.permissions?.canReviewIssues)
+
+  useEffect(() => {
+    if (!isZa) {
+      setInboxCount(0)
+      return undefined
+    }
+    let alive = true
+    const loadCount = () => {
+      api
+        .get('/za/inbox')
+        .then((data) => {
+          if (alive) setInboxCount(Number(data.totalActionable) || 0)
+        })
+        .catch(() => {})
+    }
+    loadCount()
+    window.addEventListener('za-inbox-updated', loadCount)
+    return () => {
+      alive = false
+      window.removeEventListener('za-inbox-updated', loadCount)
+    }
+  }, [isZa, user?.id, location.pathname])
 
   useEffect(() => {
     setDrawerOpen(false)
@@ -446,6 +535,33 @@ export default function Shell() {
 
       <div className={collapsed ? 'md:pl-[72px]' : 'md:pl-[232px]'}>
         <main className="mx-auto w-full max-w-[1200px] px-4 pb-20 pt-6 md:px-8 md:pt-8">
+          {isZa || canReview ? (
+            <div className="mb-3 flex flex-wrap items-center justify-end gap-2">
+              {isZa ? (
+                <NavLink
+                  to="/za"
+                  className={({ isActive }) => cx('btn btn-sm', isActive ? 'btn-primary' : 'btn-secondary')}
+                >
+                  <Inbox size={15} strokeWidth={1.8} />
+                  <span>ZA inbox</span>
+                  {inboxCount > 0 ? (
+                    <span className="rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[10.5px] font-semibold leading-none text-white">
+                      {inboxCount > 99 ? '99+' : inboxCount}
+                    </span>
+                  ) : null}
+                </NavLink>
+              ) : null}
+              {canReview ? (
+                <NavLink
+                  to="/review"
+                  className={({ isActive }) => cx('btn btn-sm', isActive ? 'btn-primary' : 'btn-secondary')}
+                >
+                  <ClipboardCheck size={15} strokeWidth={1.8} />
+                  <span>Review queue</span>
+                </NavLink>
+              ) : null}
+            </div>
+          ) : null}
           <Outlet />
         </main>
       </div>

@@ -57,6 +57,7 @@ export const BASELINE_SQL = `
   CREATE TABLE IF NOT EXISTS locational_clearances (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     doc_date TEXT NOT NULL,
+    date_received TEXT,
     doc_no TEXT NOT NULL,
     doc_no_norm TEXT NOT NULL,
     owner_name TEXT NOT NULL,
@@ -68,6 +69,7 @@ export const BASELINE_SQL = `
     project_type TEXT,
     decision TEXT NOT NULL CHECK (decision IN ('Granted', 'Denied')),
     special_conditions TEXT,
+    conditions_json TEXT,
     or_no TEXT,
     or_date TEXT,
     amount_paid REAL,
@@ -83,6 +85,15 @@ export const BASELINE_SQL = `
   );
   CREATE UNIQUE INDEX IF NOT EXISTS lc_doc_no_unique
     ON locational_clearances(doc_no_norm) WHERE deleted_at IS NULL;
+
+  CREATE TABLE IF NOT EXISTS lc_building_floors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lc_id INTEGER NOT NULL REFERENCES locational_clearances(id) ON DELETE CASCADE,
+    floor_level TEXT NOT NULL,
+    area REAL NOT NULL DEFAULT 0,
+    sort_order INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS lc_building_floors_lc ON lc_building_floors(lc_id, sort_order, id);
   CREATE INDEX IF NOT EXISTS lc_date ON locational_clearances(doc_date);
 
   CREATE TABLE IF NOT EXISTS occupancy_permits (
@@ -97,6 +108,9 @@ export const BASELINE_SQL = `
     lc_approval_date TEXT,
     lc_project_type TEXT,
     lc_special_conditions TEXT,
+    zc_id INTEGER,
+    zc_no TEXT,
+    zc_date_issued TEXT,
     or_no TEXT,
     or_date TEXT,
     amount_paid REAL,
@@ -171,10 +185,9 @@ export const BASELINE_SQL = `
 
 export const ROLES = [
   ['admin', 'Administrator', 1],
-  ['it_admin', 'IT Administrator', 2],
-  ['za', 'Zoning Administrator', 3],
-  ['encoder', 'Encoder', 4],
-  ['monitoring', 'Monitoring', 5],
+  ['za', 'Zoning Administrator', 2],
+  ['encoder', 'Encoder', 3],
+  ['monitoring', 'Monitoring', 4],
 ]
 
 export const CLASSIFICATIONS = [

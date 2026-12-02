@@ -1,5 +1,5 @@
 import { AlertTriangle, Cloud, CloudOff, Loader2, RefreshCw, Users } from 'lucide-react'
-import { formatDateTime } from '../lib/format.js'
+import { formatDateTime, humanFieldLabel } from '../lib/format.js'
 import { Alert, Button } from './ui.jsx'
 
 const timeLabel = (date) =>
@@ -26,11 +26,15 @@ export function jumpToField(field) {
   window.setTimeout(() => element.focus({ preventScroll: true }), 150)
 }
 
-export function AutosaveStatus({ state, disabled = false }) {
+export function AutosaveStatus({
+  state,
+  disabled = false,
+  pausedLabel = 'Saving is paused until this part is finished',
+}) {
   if (disabled) {
     return (
       <span className="saved-line is-pending">
-        <CloudOff size={14} /> Saving is paused until this part is finished
+        <CloudOff size={14} /> {pausedLabel}
       </span>
     )
   }
@@ -70,7 +74,7 @@ export function DraftBanner({ record, config, editors = [], notice, onReload, di
   if (!record && !notice) return null
   const missing = (record?.missing_fields || []).map((field) => ({
     field,
-    label: config.missingFieldLabels?.[field] || field,
+    label: config.missingFieldLabels?.[field] || humanFieldLabel(field),
   }))
   // requiredLabels excludes ZA-only fields, which are not completion duties.
   const totalFields = Object.keys(config?.requiredLabels || config?.missingFieldLabels || {}).length
@@ -141,10 +145,16 @@ export function DraftBanner({ record, config, editors = [], notice, onReload, di
         </div>
       ) : record?.status === 'complete' ? (
         <p className="text-[13px] leading-relaxed text-[var(--ink-2)]">
-          <strong>{canViewZa ? 'Complete' : 'Sent to Zoning Administrator'}</strong>
+          <strong>
+            {record.approved_at ? 'Approved' : canViewZa ? 'Complete' : 'Sent to Zoning Administrator'}
+          </strong>
           {record.completed_by_name ? ` by ${record.completed_by_name}` : ''}
           {record.completed_at ? ` on ${formatDateTime(record.completed_at)}` : ''}.
-          {canViewZa ? '' : ' The Zoning Administrator reviews the submission next.'}
+          {canViewZa
+            ? ''
+            : record.approved_at
+              ? ' The Zoning Administrator has approved it, so the record is locked.'
+              : ' The Zoning Administrator reviews the submission next.'}
         </p>
       ) : null}
 

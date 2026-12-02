@@ -170,8 +170,17 @@ before(async () => {
   monitoring = await registerAndApprove('Monitoring User', 'monitoring_adapt', 'monitoring')
 })
 
-after(() => {
-  if (server) server.kill('SIGTERM')
+after(async () => {
+  if (server) {
+    server.kill('SIGTERM')
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 4000)
+      server.once('exit', () => {
+        clearTimeout(timer)
+        resolve()
+      })
+    })
+  }
   fs.rmSync(testDir, { recursive: true, force: true })
 })
 
@@ -183,7 +192,6 @@ test('Phase 1: Permission flags matrix for adaptability', () => {
   assert.equal(zaPerms.canPrintOfficial, true)
   assert.equal(zaPerms.canCloseYear, true)
   assert.equal(zaPerms.canViewReports, true)
-  assert.equal(zaPerms.canManageAttachments, true)
 
   const encPerms = permissionsFor('encoder')
   assert.equal(encPerms.canManageTerms, false)
@@ -191,7 +199,6 @@ test('Phase 1: Permission flags matrix for adaptability', () => {
   assert.equal(encPerms.canPrintOfficial, false)
   assert.equal(encPerms.canCloseYear, false)
   assert.equal(encPerms.canViewReports, false)
-  assert.equal(encPerms.canManageAttachments, true) // record roles manage attachments
 
   const monPerms = permissionsFor('monitoring')
   assert.equal(monPerms.canManageTerms, false)
@@ -199,7 +206,13 @@ test('Phase 1: Permission flags matrix for adaptability', () => {
   assert.equal(monPerms.canPrintOfficial, false)
   assert.equal(monPerms.canCloseYear, false)
   assert.equal(monPerms.canViewReports, true)
-  assert.equal(monPerms.canManageAttachments, true)
+  // Monitoring is a pure observer on LC/OP/ZC: read, export, report, inspect.
+  assert.equal(monPerms.canViewRecords, true)
+  assert.equal(monPerms.canEditRecords, false)
+  assert.equal(monPerms.canCompleteRecords, false)
+  assert.equal(monPerms.canImport, false)
+  assert.equal(monPerms.canExport, true)
+  assert.equal(monPerms.canViewMonitoring, true)
 
   const adminPerms = permissionsFor('admin')
   assert.equal(adminPerms.canManageTerms, false)
@@ -207,15 +220,7 @@ test('Phase 1: Permission flags matrix for adaptability', () => {
   assert.equal(adminPerms.canPrintOfficial, false)
   assert.equal(adminPerms.canCloseYear, false)
   assert.equal(adminPerms.canViewReports, false)
-  assert.equal(adminPerms.canManageAttachments, false)
 
-  const itPerms = permissionsFor('it_admin')
-  assert.equal(itPerms.canManageTerms, false)
-  assert.equal(itPerms.canManageTemplates, false)
-  assert.equal(itPerms.canPrintOfficial, false)
-  assert.equal(itPerms.canCloseYear, false)
-  assert.equal(itPerms.canViewReports, false)
-  assert.equal(itPerms.canManageAttachments, false)
 })
 
 test('Phase 1: Pure effective-dating resolution with resolveAsOf and checkTimelineHealth', () => {

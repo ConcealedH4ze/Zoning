@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useNavigate, useParams } from 'react-router-dom'
 import { api } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
 import { useToast } from '../lib/toast.jsx'
 import { MODULES } from '../modules.js'
 import { formatNumber, todayISO } from '../lib/format.js'
 import { mergeRemoteFields, useRecordAutosave, useRecordLive } from '../lib/live.js'
+import { useFocusParam } from '../lib/useFocusParam.js'
 import {
   Field,
   Input,
@@ -24,21 +25,32 @@ import ConflictDialog from '../components/ConflictDialog.jsx'
 import { ZaFieldLock, ZaFieldLockProvider, useZaFieldLock } from '../components/ZaFieldLock.jsx'
 import { AutosaveStatus, DraftBanner, REQUIRED_FINISHED_MESSAGE } from '../components/DraftStatus.jsx'
 import PaymentRows from '../components/PaymentRows.jsx'
+import ConditionsChecklist from '../components/ConditionsChecklist.jsx'
+import { serializeLcConditions } from '../../../shared/lcConditions.js'
 
 const config = MODULES.lc
 
 // Non-ZA fields that a ZA must confirm before changing a saved value.
 const LOCK_FIELDS = [
   'doc_date',
+  'date_received',
   'doc_no',
   'owner_name',
+  'applicant_address',
+  'corporation_name',
+  'corporation_address',
+  'right_over_land',
   'barangay_id',
   'classification_id',
   'land_area',
   'building_coverage',
+  'total_building_area',
+  'gross_area',
   'lot_no',
+  'oct_tct_td_no',
   'project_type',
   'special_conditions',
+  'conditions_json',
   'or_no',
   'or_date',
   'amount_paid',
@@ -47,16 +59,25 @@ const LOCK_FIELDS = [
 
 const emptyForm = () => ({
   doc_date: todayISO(),
+  date_received: '',
   doc_no: '',
   owner_name: '',
+  applicant_address: '',
+  corporation_name: '',
+  corporation_address: '',
+  right_over_land: '',
   barangay_id: '',
   classification_id: '',
   land_area: '',
   lot_no: '',
+  oct_tct_td_no: '',
   building_coverage: '',
+  total_building_area: '',
+  gross_area: '',
   project_type: '',
   decision: '',
   special_conditions: '',
+  conditions_json: serializeLcConditions(null),
   or_no: '',
   or_date: '',
   amount_paid: '',
@@ -65,27 +86,40 @@ const emptyForm = () => ({
   payments: [{ or_no: '', or_date: '', amount: '' }],
 })
 
-function toForm(record, duplicate = false) {
+function toForm(record) {
   return {
-    doc_date: duplicate ? todayISO() : record.doc_date || (record.status === 'draft' ? '' : todayISO()),
-    doc_no: duplicate ? '' : record.doc_no || '',
+    doc_date: record.doc_date || (record.status === 'draft' ? '' : todayISO()),
+    date_received: record.date_received || '',
+    doc_no: record.doc_no || '',
     owner_name: record.owner_name || '',
+    applicant_address: record.applicant_address || '',
+    corporation_name: record.corporation_name || '',
+    corporation_address: record.corporation_address || '',
+    right_over_land: record.right_over_land || '',
     barangay_id: record.barangay_id ? String(record.barangay_id) : '',
     classification_id: record.classification_id ? String(record.classification_id) : '',
     land_area: record.land_area !== null && record.land_area !== undefined ? Number(record.land_area).toFixed(2) : '',
     lot_no: record.lot_no || '',
+    oct_tct_td_no: record.oct_tct_td_no || '',
     building_coverage:
       record.building_coverage !== null && record.building_coverage !== undefined
         ? Number(record.building_coverage).toFixed(2)
         : '',
+    total_building_area:
+      record.total_building_area !== null && record.total_building_area !== undefined
+        ? Number(record.total_building_area).toFixed(2)
+        : '',
+    gross_area:
+      record.gross_area !== null && record.gross_area !== undefined ? Number(record.gross_area).toFixed(2) : '',
     project_type: record.project_type || '',
-    decision: duplicate ? '' : record.decision || '',
+    decision: record.decision || '',
     special_conditions: record.special_conditions || '',
+    conditions_json: serializeLcConditions(record.conditions_json),
     or_no: record.or_no || '',
     or_date: record.or_date || '',
     amount_paid:
       record.amount_paid !== null && record.amount_paid !== undefined ? Number(record.amount_paid).toFixed(2) : '',
-    remarks: duplicate ? '' : record.remarks || '',
+    remarks: record.remarks || '',
     inspection_remarks: record.inspection_remarks || '',
     payments:
       Array.isArray(record.payments) && record.payments.length
@@ -120,8 +154,6 @@ function focusFirst(errors) {
 
 export default function LCForm({ embedded = false, onClose }) {
   const { id } = useParams()
-  const [searchParams] = useSearchParams()
-  const duplicateId = searchParams.get('from')
   const navigate = useNavigate()
   const toast = useToast()
   const { permissions } = useAuth()
@@ -135,7 +167,8 @@ export default function LCForm({ embedded = false, onClose }) {
   const [lookups, setLookups] = useState({ barangays: [], classifications: [] })
   const [projectTypes, setProjectTypes] = useState([])
   const [lastDocNo, setLastDocNo] = useState(null)
-  const [loading, setLoading] = useState(Boolean(id || duplicateId))
+  const [loading, setLoading] = useState(Boolean(id))
+  useFocusParam(loading)
   const [errors, setErrors] = useState({})
   const [duplicate, setDuplicate] = useState(null)
   const [conflict, setConflict] = useState(null)
@@ -143,6 +176,8 @@ export default function LCForm({ embedded = false, onClose }) {
   const [autosaveEnabled, setAutosaveEnabled] = useState(true)
   const [barangayDirty, setBarangayDirty] = useState(false)
   const barangayRef = useRef(null)
+  const coverageManuallyEdited = useRef(false)
+  const autoSuggestedCoverage = useRef(false)
   const formRef = useRef(form)
   const sourceRef = useRef(source)
   // Locking only applies to a record that was already saved when the form
@@ -196,20 +231,6 @@ export default function LCForm({ embedded = false, onClose }) {
         .finally(() => {
           if (alive) setLoading(false)
         })
-    } else if (duplicateId) {
-      setLoading(true)
-      api
-        .get(`/lc/${duplicateId}`)
-        .then((result) => {
-          if (!alive) return
-          setSource(null)
-          setRecordId(null)
-          setForm(toForm(result.record, true))
-        })
-        .catch((error) => toast(error.message, 'error'))
-        .finally(() => {
-          if (alive) setLoading(false)
-        })
     } else {
       setLoading(false)
       setSource(null)
@@ -224,13 +245,18 @@ export default function LCForm({ embedded = false, onClose }) {
     return () => {
       alive = false
     }
-  }, [id, duplicateId, navigate, toast])
+  }, [id, navigate, toast])
 
   const set = (key) => (event) => {
     const value = event.target ? event.target.value : event
     setForm((current) => ({ ...current, [key]: value }))
     setErrors((current) => ({ ...current, [key]: undefined }))
-    if (key === 'doc_no') setDuplicate(null)
+    if (key === 'doc_no') {
+      setDuplicate(null)
+      // Changing a rejected number must let saving start again; otherwise the
+      // form stays paused with no message left to resolve.
+      if (duplicate) setAutosaveEnabled(true)
+    }
   }
 
   // Non-ZA callers never send the ZA-only keys at all. That keeps the stored
@@ -243,7 +269,13 @@ export default function LCForm({ embedded = false, onClose }) {
   }
 
   const payload = (() => {
-    const { version: _version, ...fields } = form
+    const {
+      version: _version,
+      or_no: _orNo,
+      or_date: _orDate,
+      amount_paid: _amountPaid,
+      ...fields
+    } = form
     return stripZa(fields)
   })()
 
@@ -274,6 +306,10 @@ export default function LCForm({ embedded = false, onClose }) {
   const handleSource = (record) => {
     const previous = sourceRef.current
     setSource(record)
+    // A save that went through clears a duplicate warning left from an earlier
+    // attempt, so the form never shows a stale rejection.
+    setDuplicate(null)
+    setErrors((current) => (current.doc_no ? { ...current, doc_no: undefined } : current))
     if (record.status === 'complete' && previous?.status !== 'complete') {
       toast(
         canViewZa
@@ -305,7 +341,8 @@ export default function LCForm({ embedded = false, onClose }) {
       if (error.data?.code === 'duplicate_doc_no') {
         setDuplicate(error.data)
         setErrors({ doc_no: 'This number already exists.' })
-        setAutosaveEnabled(false)
+        // Keep saving enabled: the next edit after the number is corrected
+        // must go through without a reload.
         return
       }
       if (error.data?.code === 'required_field_empty') {
@@ -397,16 +434,27 @@ export default function LCForm({ embedded = false, onClose }) {
 
   const landArea = Number(String(form.land_area).replace(/[,\s]/g, '')) || 0
   const coverage = Number(String(form.building_coverage).replace(/[,\s]/g, '')) || 0
+  const coverageExceedsLand = landArea > 0 && coverage > landArea
+  const coverageRatioText =
+    landArea > 0 && coverage > 0 ? `Coverage: ${((coverage / landArea) * 100).toFixed(1)}% of total land area` : undefined
+  const floorsSum = (form.building_floors || []).reduce((sum, row) => {
+    const value = Number(String(row?.area ?? '').replace(/[,\s]/g, ''))
+    return sum + (Number.isFinite(value) && value >= 0 ? value : 0)
+  }, 0)
+  const buildingArea = (form.building_floors || []).length
+    ? floorsSum
+    : Number(String(form.total_building_area ?? '').replace(/[,\s]/g, '')) || 0
+  const landAreaText = formatNumber(landArea)
+  const buildingAreaExceedsLand = landArea > 0 && buildingArea > landArea
+  // The land area is the ceiling for both the footprint and the floor areas.
+  // A record that goes over it can be saved as a draft but not finished.
+  const squareMetersExceedLand = coverageExceedsLand || buildingAreaExceedsLand
+  const squareMetersMessage = buildingAreaExceedsLand
+    ? `The floor areas add up to ${formatNumber(buildingArea)} sq. m., more than the ${landAreaText} sq. m. land area. Check the floor areas, or continue if this is a multi-storey building.`
+    : `The building coverage is more than the ${landAreaText} sq. m. land area. Please check both numbers.`
   const softWarnings = []
   if (String(form.land_area).trim() !== '' && landArea === 0) {
     softWarnings.push('The land area is 0 square meters. Please check this number.')
-  }
-  if (String(form.building_coverage).trim() !== '' && coverage > landArea) {
-    softWarnings.push(
-      `The building coverage (${formatNumber(coverage)} sq. m.) is bigger than the land area (${formatNumber(
-        landArea,
-      )} sq. m.). Please check both numbers.`,
-    )
   }
   if (form.doc_date && form.doc_date > todayISO()) {
     softWarnings.push('The date is in the future. Please check the year.')
@@ -470,7 +518,15 @@ export default function LCForm({ embedded = false, onClose }) {
                 status={source?.status || 'draft'}
                 label={isComplete ? (canViewZa ? 'Complete' : 'Sent to ZA') : 'Not finished yet'}
               />
-              <AutosaveStatus state={autosave} disabled={!autosaveEnabled || barangayDirty} />
+              <AutosaveStatus
+                state={autosave}
+                disabled={!autosaveEnabled || barangayDirty || clearanceLocked}
+                pausedLabel={
+                  clearanceLocked
+                    ? 'Read-only while this clearance is approved'
+                    : 'Saving is paused until this part is finished'
+                }
+              />
             </div>
             <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
               <Button
@@ -488,19 +544,35 @@ export default function LCForm({ embedded = false, onClose }) {
       >
         <FormSection title="Applicant & date" description="The application date and the owner named on the decision.">
           <Field
-            label="Date"
+            label="Date of Issue"
             htmlFor="doc_date"
             required
             error={errors.doc_date}
-            help="The date on the application, e.g. 05 Nov 2026. Use the calendar, or type the year first."
+            help="The date of the decision, printed as Date of Issue. Use the calendar, or type the year first."
           >
-            <ZaFieldLock field="doc_date" label="Date">
+            <ZaFieldLock field="doc_date" label="Date of Issue">
               <Input
                 id="doc_date"
                 type="date"
                 value={form.doc_date}
                 invalid={Boolean(errors.doc_date)}
                 onChange={set('doc_date')}
+              />
+            </ZaFieldLock>
+          </Field>
+          <Field
+            label="Date of Receipt"
+            htmlFor="date_received"
+            error={errors.date_received}
+            help="Optional. Leave blank to print the date of issue. It cannot be later than the issue date."
+          >
+            <ZaFieldLock field="date_received" label="Date of Receipt">
+              <Input
+                id="date_received"
+                type="date"
+                value={form.date_received}
+                invalid={Boolean(errors.date_received)}
+                onChange={set('date_received')}
               />
             </ZaFieldLock>
           </Field>
@@ -513,6 +585,7 @@ export default function LCForm({ embedded = false, onClose }) {
                 setForm((current) => ({ ...current, doc_no: value }))
                 setErrors((current) => ({ ...current, doc_no: undefined }))
                 setDuplicate(null)
+                if (duplicate) setAutosaveEnabled(true)
               }}
               error={errors.doc_no}
               lastDocNo={lastDocNo}
@@ -533,6 +606,72 @@ export default function LCForm({ embedded = false, onClose }) {
                 invalid={Boolean(errors.owner_name)}
                 onChange={set('owner_name')}
                 placeholder="Full name of the owner"
+              />
+            </ZaFieldLock>
+          </Field>
+          <Field
+            label="Address / Telephone of Applicant"
+            htmlFor="applicant_address"
+            error={errors.applicant_address}
+            help="Leave blank to use the property location on the certificate."
+          >
+            <ZaFieldLock field="applicant_address" label="Address / Telephone of Applicant">
+              <Input
+                id="applicant_address"
+                value={form.applicant_address}
+                invalid={Boolean(errors.applicant_address)}
+                onChange={set('applicant_address')}
+                placeholder="Defaults to property location if blank"
+              />
+            </ZaFieldLock>
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field
+              label="Name of Corporation"
+              htmlFor="corporation_name"
+              error={errors.corporation_name}
+              help="Prints N/A on the certificate when left blank."
+            >
+              <ZaFieldLock field="corporation_name" label="Name of Corporation">
+                <Input
+                  id="corporation_name"
+                  value={form.corporation_name}
+                  invalid={Boolean(errors.corporation_name)}
+                  onChange={set('corporation_name')}
+                  placeholder="N/A"
+                />
+              </ZaFieldLock>
+            </Field>
+            <Field
+              label="Address / Telephone of Corporation"
+              htmlFor="corporation_address"
+              error={errors.corporation_address}
+              help="Prints N/A on the certificate when left blank."
+            >
+              <ZaFieldLock field="corporation_address" label="Address / Telephone of Corporation">
+                <Input
+                  id="corporation_address"
+                  value={form.corporation_address}
+                  invalid={Boolean(errors.corporation_address)}
+                  onChange={set('corporation_address')}
+                  placeholder="N/A"
+                />
+              </ZaFieldLock>
+            </Field>
+          </div>
+          <Field
+            label="Right Over Land"
+            htmlFor="right_over_land"
+            error={errors.right_over_land}
+            help="e.g. OWNED, LEASED, DEED OF SALE. Prints OWNED when left blank."
+          >
+            <ZaFieldLock field="right_over_land" label="Right Over Land">
+              <Input
+                id="right_over_land"
+                value={form.right_over_land}
+                invalid={Boolean(errors.right_over_land)}
+                onChange={set('right_over_land')}
+                placeholder="OWNED"
               />
             </ZaFieldLock>
           </Field>
@@ -607,14 +746,18 @@ export default function LCForm({ embedded = false, onClose }) {
             <Field
               label="Bldg. Coverage (sq. m.)"
               htmlFor="building_coverage"
-              error={errors.building_coverage}
+              error={
+                errors.building_coverage ||
+                (coverageExceedsLand ? 'Building coverage cannot exceed the total land area.' : undefined)
+              }
+              hint={coverageRatioText}
               help="The covered area in square meters. Leave empty if the document does not show it."
             >
               <ZaFieldLock field="building_coverage" label="Bldg. Coverage">
                 <NumberInput
                   id="building_coverage"
                   value={form.building_coverage}
-                  invalid={Boolean(errors.building_coverage)}
+                  invalid={Boolean(errors.building_coverage || coverageExceedsLand)}
                   onChange={(value) => {
                     setForm((current) => ({ ...current, building_coverage: value }))
                     setErrors((current) => ({ ...current, building_coverage: undefined }))
@@ -622,17 +765,70 @@ export default function LCForm({ embedded = false, onClose }) {
                 />
               </ZaFieldLock>
             </Field>
+            <Field
+              label="Total Building Area (sq. m.)"
+              htmlFor="total_building_area"
+              error={errors.total_building_area}
+              help="Total building area in square meters."
+            >
+              <ZaFieldLock field="total_building_area" label="Total Building Area">
+                <NumberInput
+                  id="total_building_area"
+                  value={form.total_building_area}
+                  invalid={Boolean(errors.total_building_area)}
+                  onChange={(value) => {
+                    setForm((current) => ({ ...current, total_building_area: value }))
+                    setErrors((current) => ({ ...current, total_building_area: undefined }))
+                  }}
+                />
+              </ZaFieldLock>
+            </Field>
+            <Field
+              label="Gross Floor Area (GFA) (sq. m.)"
+              htmlFor="gross_area"
+              error={errors.gross_area}
+              help="The gross floor area of the building in square meters."
+            >
+              <ZaFieldLock field="gross_area" label="Gross Floor Area (GFA)">
+                <NumberInput
+                  id="gross_area"
+                  value={form.gross_area}
+                  invalid={Boolean(errors.gross_area)}
+                  onChange={(value) => {
+                    setForm((current) => ({ ...current, gross_area: value }))
+                    setErrors((current) => ({ ...current, gross_area: undefined }))
+                  }}
+                />
+              </ZaFieldLock>
+            </Field>
           </div>
-          <Field
-            label="Lot No."
-            htmlFor="lot_no"
-            error={errors.lot_no}
-            help="The lot number from the title, e.g. 1234-A."
-          >
-            <ZaFieldLock field="lot_no" label="Lot No.">
-              <Input id="lot_no" value={form.lot_no} onChange={set('lot_no')} placeholder="e.g. 1234-A" />
-            </ZaFieldLock>
-          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field
+              label="Lot No."
+              htmlFor="lot_no"
+              error={errors.lot_no}
+              help="The lot number from the title, e.g. 1234-A."
+            >
+              <ZaFieldLock field="lot_no" label="Lot No.">
+                <Input id="lot_no" value={form.lot_no} onChange={set('lot_no')} placeholder="e.g. 1234-A" />
+              </ZaFieldLock>
+            </Field>
+            <Field
+              label="OCT/TCT/TD No."
+              htmlFor="oct_tct_td_no"
+              error={errors.oct_tct_td_no}
+              help="Include the document prefix (OCT, TCT, or TD) along with the number, e.g. TCT No. 012-2023001234."
+            >
+              <ZaFieldLock field="oct_tct_td_no" label="OCT/TCT/TD No.">
+                <Input
+                  id="oct_tct_td_no"
+                  value={form.oct_tct_td_no}
+                  onChange={set('oct_tct_td_no')}
+                  placeholder="e.g. TCT No. 012-2023001234"
+                />
+              </ZaFieldLock>
+            </Field>
+          </div>
           <Field
             label="Type of Project"
             htmlFor="project_type"
@@ -701,6 +897,16 @@ export default function LCForm({ embedded = false, onClose }) {
           </FormSection>
         )}
 
+        <FormSection
+          title="Conditions"
+          description="Choose which standard and additional conditions are checked on the printed Locational Clearance."
+        >
+          <ConditionsChecklist
+            value={form.conditions_json}
+            onChange={(next) => setForm((current) => ({ ...current, conditions_json: next }))}
+          />
+        </FormSection>
+
         <FormSection title="Payments" description="Official receipts for the fees collected. One row per OR.">
           <PaymentRows
             payments={form.payments}
@@ -744,9 +950,9 @@ export default function LCForm({ embedded = false, onClose }) {
           </Alert>
         ) : null}
 
-        {Object.values(errors).some(Boolean) ? (
+        {Object.values(errors).some(Boolean) || squareMetersExceedLand ? (
           <Alert tone="danger" title="Some fields need attention">
-            {Object.values(errors).filter(Boolean)[0]}
+            {Object.values(errors).filter(Boolean)[0] || squareMetersMessage}
           </Alert>
         ) : null}
       </FormLayout>

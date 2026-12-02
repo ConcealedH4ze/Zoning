@@ -84,3 +84,13 @@ export function display(value) {
   if (value === null || value === undefined || value === '') return '—'
   return String(value)
 }
+
+// Audit rows and import notes store column names such as `floor_level`.
+// The office reads plain words, so strip the underscores and capitalise.
+export function humanFieldLabel(field) {
+  const text = String(field || '')
+    .trim()
+    .replace(/_/g, ' ')
+  if (!text) return ''
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}

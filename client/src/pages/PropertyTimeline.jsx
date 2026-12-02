@@ -90,7 +90,10 @@ export default function PropertyTimeline() {
                 <Link to={`/${row.module}/${row.id}`} className="card block p-3 transition-colors hover:border-[var(--border-strong)]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-[13.5px] font-semibold">
-                      {MODULES[row.module]?.short || row.module} · {row.doc_no || 'Untitled draft'}
+                      {MODULES[row.module]?.short || row.module} ·{' '}
+                      {row.module === 'monitoring'
+                        ? row.business_name || 'Untitled draft'
+                        : row.doc_no || 'Untitled draft'}
                     </p>
                     <p className="text-[12.5px] text-[var(--ink-3)]">{formatDate(row.date)}</p>
                   </div>

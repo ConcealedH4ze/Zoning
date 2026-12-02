@@ -40,7 +40,11 @@ export function isWellFormed(module, value) {
   return PATTERNS[module].test(String(value ?? '').trim())
 }
 
-function numericSuffix(module, value) {
+/**
+ * Year and running number for a document number, or null when it cannot be
+ * read. Shared with the registry sort so `2026-9` sits before `2026-10`.
+ */
+export function parseDocNumber(module, value) {
   const text = String(value ?? '').trim()
   const match = PATTERNS[module].exec(text)
   if (match) return { year: Number(match[1]), number: Number(match[2]) }
@@ -58,7 +62,7 @@ export function nextNumber(module, year = new Date().getFullYear()) {
     .all()
   let highest = 0
   for (const row of rows) {
-    const parsed = numericSuffix(module, row.doc_no)
+    const parsed = parseDocNumber(module, row.doc_no)
     if (!parsed || parsed.year !== Number(year)) continue
     highest = Math.max(highest, parsed.number)
   }
@@ -71,7 +75,7 @@ export function nextNumber(module, year = new Date().getFullYear()) {
  */
 export function searchAliases(module, query) {
   const text = String(query ?? '').trim()
-  const parsed = numericSuffix(module, text)
+  const parsed = parseDocNumber(module, text)
   if (!parsed) return []
   const year = parsed.year
   const number = String(parsed.number).padStart(3, '0')

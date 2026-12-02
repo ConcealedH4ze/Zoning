@@ -3,8 +3,9 @@ import path from 'node:path'
 import { config } from './config.js'
 import { snapshotTo, timestampForFile } from './snapshot.js'
 import { createBaseline, tableExists } from './schema.js'
+import { auditHash } from './auditHash.js'
 
-export const LATEST_VERSION = 12
+export const LATEST_VERSION = 30
 
 function queryVersion(db) {
   const row = db.prepare('SELECT COALESCE(MAX(version), 0) AS version FROM schema_version').get()
@@ -543,6 +544,592 @@ const migratePermitAndCertificateApproval = {
   },
 }
 
+const migrateWorkflowHistory = {
+  version: 13,
+  name: 'password history and audit hash chain',
+  up(db) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS password_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        password_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS password_history_user ON password_history(user_id, id DESC);
+    `)
+    addColumnIfMissing(db, 'audit_log', 'prev_hash', 'TEXT')
+    addColumnIfMissing(db, 'audit_log', 'entry_hash', 'TEXT')
+
+    // Hash existing rows in order so the chain starts valid. Values are read
+    // exactly as stored (already serialized by recordAudit).
+    const rows = db
+      .prepare(
+        `SELECT id, entity_type, entity_id, action, field, old_value, new_value, user_id, created_at
+           FROM audit_log ORDER BY id`,
+      )
+      .all()
+    const update = db.prepare('UPDATE audit_log SET prev_hash = ?, entry_hash = ? WHERE id = ?')
+    let previous = ''
+    for (const row of rows) {
+      const hash = auditHash(
+        {
+          entityType: row.entity_type,
+          entityId: row.entity_id,
+          action: row.action,
+          field: row.field,
+          oldValue: row.old_value,
+          newValue: row.new_value,
+          userId: row.user_id,
+          createdAt: row.created_at,
+        },
+        previous,
+      )
+      update.run(previous, hash, row.id)
+      previous = hash
+    }
+  },
+}
+
+const migrateDocumentsAndPrinting = {
+  version: 14,
+  name: 'template versions, printer calibration, attachments, scans and session devices',
+  up(db) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS certificate_layout_versions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL CHECK (kind IN ('lc', 'op', 'zc')),
+        page_width_mm REAL NOT NULL,
+        page_height_mm REAL NOT NULL,
+        background_path TEXT,
+        fields_json TEXT NOT NULL DEFAULT '[]',
+        created_by INTEGER REFERENCES users(id),
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS layout_versions_kind ON certificate_layout_versions(kind, id DESC);
+
+      CREATE TABLE IF NOT EXISTS record_attachments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        module TEXT NOT NULL CHECK (module IN ('lc', 'op', 'zc')),
+        record_id INTEGER NOT NULL,
+        file_name TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        file_size INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        stored_name TEXT NOT NULL,
+        uploaded_by INTEGER REFERENCES users(id),
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS attachments_record ON record_attachments(module, record_id);
+
+      CREATE TABLE IF NOT EXISTS qr_scans (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        token TEXT NOT NULL,
+        module TEXT NOT NULL,
+        record_id INTEGER NOT NULL,
+        state TEXT,
+        scanned_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS qr_scans_token ON qr_scans(token);
+      CREATE INDEX IF NOT EXISTS qr_scans_record ON qr_scans(module, record_id);
+    `)
+    addColumnIfMissing(db, 'printer_profiles', 'calibrated_at', 'TEXT')
+    addColumnIfMissing(db, 'printer_profiles', 'calibration_note', 'TEXT')
+    addColumnIfMissing(db, 'print_logs', 'mode', "TEXT NOT NULL DEFAULT 'form'")
+    addColumnIfMissing(db, 'sessions', 'ip', 'TEXT')
+    addColumnIfMissing(db, 'sessions', 'user_agent', 'TEXT')
+  },
+}
+
+const migrateZaTakesItRole = {
+  version: 15,
+  name: 'remove the IT Administrator role and move its duties to the Zoning Administrator',
+  up(db) {
+    // Users table has a foreign key to roles(slug), so reassign people first.
+    db.exec(`
+      UPDATE users SET role = 'za' WHERE role = 'it_admin';
+      DELETE FROM roles WHERE slug = 'it_admin';
+    `)
+  },
+}
+
+const migrateSharedBarangayNumbers = {
+  version: 16,
+  name: 'barangay numbers are optional and can be shared',
+  managesTransaction: true,
+  up(db) {
+    // The old table declared number UNIQUE, which forced 51-A to stay Nalbo and
+    // rejected 51-A Nangalisan. Rebuild it: the name identifies the place, and
+    // the number is an optional code several barangays may share.
+    db.exec('PRAGMA foreign_keys = OFF')
+    try {
+      db.exec('BEGIN IMMEDIATE')
+      db.exec(`
+        CREATE TABLE barangays_v2 (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          number TEXT,
+          name TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        INSERT INTO barangays_v2 (id, number, name, created_at, updated_at)
+        SELECT id, NULLIF(TRIM(number), ''), name, created_at, updated_at FROM barangays;
+
+        DROP TABLE barangays;
+        ALTER TABLE barangays_v2 RENAME TO barangays;
+
+        CREATE INDEX barangays_number ON barangays(number);
+        CREATE INDEX barangays_name ON barangays(name COLLATE NOCASE);
+      `)
+
+      const violations = db.prepare('PRAGMA foreign_key_check').all()
+      if (violations.length) {
+        throw new Error(`Migration 16 left ${violations.length} foreign-key violation(s).`)
+      }
+      recordVersion(db, 16, new Date().toISOString())
+      db.exec('COMMIT')
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK')
+      } catch {
+        /* no active transaction */
+      }
+      throw error
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON')
+    }
+  },
+}
+
+const migrateLcTitleAndBuildingArea = {
+  version: 17,
+  name: 'locational clearance title number and total building area',
+  up(db) {
+    addColumnIfMissing(db, 'locational_clearances', 'oct_tct_td_no', 'TEXT')
+    addColumnIfMissing(db, 'locational_clearances', 'total_building_area', 'REAL')
+    if (!tableExists(db, 'certificate_layouts')) return
+
+    // The office template is saved JSON, so an existing database would keep the
+    // old field list and the two new values would never print. Append them next
+    // to the field they belong with; every position already tuned stays put.
+    const layout = db.prepare("SELECT fields_json FROM certificate_layouts WHERE kind = 'lc'").get()
+    if (!layout) return
+    let fields
+    try {
+      fields = JSON.parse(layout.fields_json || '[]')
+    } catch {
+      return
+    }
+    if (!Array.isArray(fields) || !fields.length) return
+
+    const base = {
+      minSize: 7,
+      font: 'Helvetica',
+      align: 'left',
+      wrap: false,
+      maxLines: 1,
+      format: 'text',
+      type: 'text',
+    }
+    const insertAfter = (afterKey, definition) => {
+      if (fields.some((item) => item?.key === definition.key)) return
+      const index = fields.findIndex((item) => item?.key === afterKey)
+      if (index === -1) fields.push(definition)
+      else fields.splice(index + 1, 0, definition)
+    }
+
+    insertAfter('lot_no', {
+      ...base,
+      key: 'oct_tct_td_no',
+      label: 'OCT/TCT/TD No.',
+      x: 95,
+      y: 112,
+      width: 70,
+      size: 11,
+    })
+    insertAfter('building_coverage', {
+      ...base,
+      key: 'total_building_area',
+      label: 'Total Building Area (sq. m.)',
+      x: 80,
+      y: 100,
+      width: 60,
+      size: 11,
+      format: 'number',
+    })
+
+    db.prepare('UPDATE certificate_layouts SET fields_json = ?, updated_at = ? WHERE kind = ?').run(
+      JSON.stringify(fields),
+      new Date().toISOString(),
+      'lc',
+    )
+  },
+}
+
+const migrateMonitoringModule = {
+  version: 18,
+  name: 'business monitoring module',
+  managesTransaction: true,
+  up(db) {
+    db.exec('PRAGMA foreign_keys = OFF')
+    try {
+      db.exec('BEGIN IMMEDIATE')
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS monitoring_records (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          inspection_date TEXT NOT NULL,
+          business_name TEXT,
+          business_owner TEXT,
+          barangay_id INTEGER REFERENCES barangays(id),
+          lot_no TEXT,
+          decision TEXT CHECK (decision IN ('Compliant', 'Non-compliant')),
+          remarks TEXT,
+          inspector_id INTEGER REFERENCES users(id),
+          approved_at TEXT,
+          approved_by INTEGER REFERENCES users(id),
+          status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'complete')),
+          completed_at TEXT,
+          completed_by INTEGER REFERENCES users(id),
+          editing_by INTEGER REFERENCES users(id),
+          editing_at TEXT,
+          version INTEGER NOT NULL DEFAULT 1,
+          created_by INTEGER REFERENCES users(id),
+          updated_by INTEGER REFERENCES users(id),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          deleted_at TEXT,
+          deleted_by INTEGER REFERENCES users(id)
+        );
+        CREATE INDEX IF NOT EXISTS monitoring_date ON monitoring_records(inspection_date);
+        CREATE INDEX IF NOT EXISTS monitoring_inspector ON monitoring_records(inspector_id);
+        CREATE INDEX IF NOT EXISTS monitoring_barangay ON monitoring_records(barangay_id);
+      `)
+
+      // qr_tokens.module only allowed lc/op/zc, so a monitoring code could not be
+      // stored. Rebuild the table with the extra value and copy every existing
+      // token unchanged: labels already printed keep verifying.
+      db.exec(`
+        CREATE TABLE qr_tokens_v2 (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          token TEXT NOT NULL UNIQUE,
+          module TEXT NOT NULL CHECK (module IN ('lc', 'op', 'zc', 'monitoring')),
+          record_id INTEGER NOT NULL,
+          status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked', 'superseded')),
+          kind TEXT NOT NULL DEFAULT 'generated' CHECK (kind IN ('generated', 'legacy')),
+          legacy_value TEXT,
+          legacy_url TEXT,
+          created_at TEXT NOT NULL,
+          revoked_at TEXT,
+          revoked_by INTEGER REFERENCES users(id),
+          reason TEXT
+        );
+        INSERT INTO qr_tokens_v2
+          (id, token, module, record_id, status, kind, legacy_value, legacy_url, created_at, revoked_at, revoked_by, reason)
+        SELECT id, token, module, record_id, status, kind, legacy_value, legacy_url, created_at, revoked_at, revoked_by, reason
+          FROM qr_tokens;
+        DROP TABLE qr_tokens;
+        ALTER TABLE qr_tokens_v2 RENAME TO qr_tokens;
+        CREATE INDEX IF NOT EXISTS qr_tokens_record ON qr_tokens(module, record_id);
+        CREATE INDEX IF NOT EXISTS qr_tokens_status ON qr_tokens(status);
+      `)
+
+      const violations = db.prepare('PRAGMA foreign_key_check').all()
+      if (violations.length) {
+        throw new Error(`Migration 18 left ${violations.length} foreign-key violation(s).`)
+      }
+      recordVersion(db, 18, new Date().toISOString())
+      db.exec('COMMIT')
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK')
+      } catch {
+        /* no active transaction */
+      }
+      throw error
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON')
+    }
+  },
+}
+
+const migrateZcTaxClassifications = {
+  version: 19,
+  name: 'zc tax declaration classification rows',
+  managesTransaction: true,
+  up(db) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.exec(`
+        CREATE TABLE zc_tax_declaration_classifications (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          zc_id INTEGER NOT NULL REFERENCES zoning_certificates(id) ON DELETE CASCADE,
+          name TEXT,
+          sort_order INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX zc_tax_classifications_zc ON zc_tax_declaration_classifications(zc_id);
+
+        INSERT INTO zc_tax_declaration_classifications (zc_id, name, sort_order)
+        SELECT id, TRIM(tax_declaration_classification), 0
+          FROM zoning_certificates
+         WHERE tax_declaration_classification IS NOT NULL
+           AND TRIM(tax_declaration_classification) <> '';
+      `)
+      const violations = db.prepare('PRAGMA foreign_key_check').all()
+      if (violations.length) {
+        throw new Error(`Migration 19 left ${violations.length} foreign-key violation(s).`)
+      }
+      recordVersion(db, 19, new Date().toISOString())
+      db.exec('COMMIT')
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK')
+      } catch {
+        /* no active transaction */
+      }
+      throw error
+    }
+  },
+}
+
+const migrateCertificateDocuments = {
+  version: 20,
+  name: 'certificate documents, signatory terms and ZC certificate details',
+  up(db) {
+    addColumnIfMissing(db, 'zoning_certificates', 'project_type', 'TEXT')
+    addColumnIfMissing(db, 'zoning_certificates', 'lc_no', 'TEXT')
+    addColumnIfMissing(db, 'zoning_certificates', 'lc_approval_date', 'TEXT')
+    addColumnIfMissing(db, 'classifications', 'citation', 'TEXT')
+    addColumnIfMissing(db, 'print_logs', 'signatories_json', 'TEXT')
+
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS official_terms (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        office_key TEXT NOT NULL CHECK (office_key IN ('zoning_officer', 'cpdc', 'issuing_officer')),
+        full_name TEXT NOT NULL,
+        position TEXT NOT NULL,
+        effective_from TEXT NOT NULL,
+        effective_to TEXT,
+        acting_mode TEXT NOT NULL DEFAULT 'none' CHECK (acting_mode IN ('none', 'oic', 'acting')),
+        status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'active', 'retired')),
+        signature_asset_hash TEXT,
+        notes TEXT,
+        created_by INTEGER REFERENCES users(id),
+        created_at TEXT NOT NULL,
+        updated_by INTEGER REFERENCES users(id),
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS official_terms_office ON official_terms(office_key, effective_from);
+    `)
+
+    // Names from the reference certificates. They are drafts: the resolver
+    // ignores them until the ZA confirms the dates and activates each term.
+    const seeded = Number(db.prepare('SELECT COUNT(*) AS n FROM official_terms').get().n)
+    if (seeded === 0) {
+      const now = new Date().toISOString()
+      const insert = db.prepare(
+        `INSERT INTO official_terms
+           (office_key, full_name, position, effective_from, effective_to, acting_mode, status,
+            signature_asset_hash, notes, created_by, created_at, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, NULL, 'none', 'draft', NULL, ?, NULL, ?, NULL, ?)`,
+      )
+      insert.run(
+        'zoning_officer',
+        'ENGR. GREGORY C. BARENG',
+        'Zoning Officer II',
+        '2026-01-01',
+        'From the reference certificate. Confirm the dates and activate it.',
+        now,
+        now,
+      )
+      insert.run(
+        'cpdc',
+        'RUBY ANN R. BUNALADE, EnP',
+        'City Planning and Development Coordinator and Zoning Administrator',
+        '2026-01-01',
+        'From the reference certificate. Confirm the dates and activate it.',
+        now,
+        now,
+      )
+    }
+  },
+}
+
+const migrateLcCertificateFields = {
+  version: 21,
+  name: 'locational clearance corporation, applicant address and right over land',
+  up(db) {
+    addColumnIfMissing(db, 'locational_clearances', 'applicant_address', 'TEXT')
+    addColumnIfMissing(db, 'locational_clearances', 'corporation_name', 'TEXT')
+    addColumnIfMissing(db, 'locational_clearances', 'corporation_address', 'TEXT')
+    addColumnIfMissing(db, 'locational_clearances', 'right_over_land', 'TEXT')
+  },
+}
+
+const migratePaymentSummarySync = {
+  version: 22,
+  name: 'resync record payment summary columns from receipt rows',
+  up(db) {
+    const tables = {
+      lc: 'locational_clearances',
+      op: 'occupancy_permits',
+      zc: 'zoning_certificates',
+    }
+    const groups = db
+      .prepare('SELECT DISTINCT module, record_id FROM payments')
+      .all()
+    const selectRows = db.prepare(
+      'SELECT or_no, or_date, amount FROM payments WHERE module = ? AND record_id = ? ORDER BY sort_order, id',
+    )
+    for (const { module, record_id: recordId } of groups) {
+      const table = tables[module]
+      if (!table) continue
+      const rows = selectRows.all(module, recordId)
+      if (!rows.length) continue
+      const numbers = rows.map((r) => String(r.or_no ?? '').trim()).filter(Boolean)
+      const dates = rows
+        .map((r) => String(r.or_date ?? '').trim())
+        .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+        .sort()
+      const amounts = rows
+        .map((r) => (r.amount === null || r.amount === undefined ? null : Number(r.amount)))
+        .filter((v) => v !== null && Number.isFinite(v) && v >= 0)
+      const orNo = numbers.length ? numbers.join(' / ') : null
+      const orDate = dates.length ? dates[0] : null
+      const amountPaid = amounts.length
+        ? Math.round(amounts.reduce((sum, v) => sum + v, 0) * 100) / 100
+        : null
+      if (module === 'zc') {
+        db.prepare(`UPDATE ${table} SET or_no = ?, amount_paid = ? WHERE id = ?`).run(orNo, amountPaid, recordId)
+      } else {
+        db.prepare(`UPDATE ${table} SET or_no = ?, or_date = ?, amount_paid = ? WHERE id = ?`).run(
+          orNo,
+          orDate,
+          amountPaid,
+          recordId,
+        )
+      }
+    }
+  },
+}
+
+const migrateLcConditions = {
+  version: 23,
+  name: 'locational clearance conditions checklist',
+  up(db) {
+    addColumnIfMissing(db, 'locational_clearances', 'conditions_json', 'TEXT')
+  },
+}
+
+const migrateLcBuildingFloors = {
+  version: 24,
+  name: 'locational clearance per-floor building area breakdown',
+  up(db) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS lc_building_floors (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        lc_id INTEGER NOT NULL REFERENCES locational_clearances(id) ON DELETE CASCADE,
+        floor_level TEXT NOT NULL,
+        area REAL NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS lc_building_floors_lc ON lc_building_floors(lc_id, sort_order, id);
+    `)
+  },
+}
+
+const migrateMonitoringTitleNumber = {
+  version: 25,
+  name: 'monitoring record oct tct td number',
+  up(db) {
+    addColumnIfMissing(db, 'monitoring_records', 'oct_tct_td_no', 'TEXT')
+  },
+}
+
+const migrateZcAreaToClassify = {
+  version: 26,
+  name: 'zoning certificate area to be classified',
+  up(db) {
+    addColumnIfMissing(db, 'zoning_certificates', 'area_to_classify', 'REAL')
+  },
+}
+
+const migrateZcTaxDeclarations = {
+  version: 27,
+  name: 'zoning certificate repeatable tax declarations',
+  up(db) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS zc_tax_declarations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        zc_id INTEGER NOT NULL REFERENCES zoning_certificates(id) ON DELETE CASCADE,
+        td_no TEXT NOT NULL,
+        classification TEXT,
+        area REAL,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS zc_tax_declarations_zc ON zc_tax_declarations(zc_id, sort_order, id);
+    `)
+    const now = new Date().toISOString()
+    const rows = db
+      .prepare(
+        `SELECT id, oct_tct_td_no, tax_declaration_classification, created_at, updated_at
+           FROM zoning_certificates
+          WHERE oct_tct_td_no IS NOT NULL AND TRIM(oct_tct_td_no) <> ''`,
+      )
+      .all()
+    const insert = db.prepare(
+      `INSERT INTO zc_tax_declarations (zc_id, td_no, classification, area, sort_order, created_at, updated_at)
+       VALUES (?, ?, ?, NULL, 0, ?, ?)`,
+    )
+    for (const row of rows) {
+      const tdNo = String(row.oct_tct_td_no || '').trim()
+      if (!tdNo) continue
+      const classification = String(row.tax_declaration_classification || '').trim() || null
+      const stamp = row.updated_at || row.created_at || now
+      insert.run(row.id, tdNo, classification, stamp, stamp)
+    }
+  },
+}
+
+const migrateClearanceReceiptAndOpZc = {
+  version: 28,
+  name: 'LC date of receipt and OP zoning certificate link',
+  up(db) {
+    addColumnIfMissing(db, 'locational_clearances', 'date_received', 'TEXT')
+    addColumnIfMissing(db, 'occupancy_permits', 'zc_id', 'INTEGER')
+    addColumnIfMissing(db, 'occupancy_permits', 'zc_no', 'TEXT')
+    addColumnIfMissing(db, 'occupancy_permits', 'zc_date_issued', 'TEXT')
+  },
+}
+
+const migrateLcGrossArea = {
+  version: 29,
+  name: 'locational clearance gross area',
+  up(db) {
+    addColumnIfMissing(db, 'locational_clearances', 'gross_area', 'REAL')
+  },
+}
+
+const migrateMonitoringFollowUp = {
+  version: 30,
+  name: 'monitoring follow-up tracking and source record link',
+  up(db) {
+    addColumnIfMissing(db, 'monitoring_records', 'source_module', 'TEXT')
+    addColumnIfMissing(db, 'monitoring_records', 'source_record_id', 'INTEGER')
+    addColumnIfMissing(db, 'monitoring_records', 'source_doc_no', 'TEXT')
+    addColumnIfMissing(db, 'monitoring_records', 'follow_up_status', 'TEXT')
+    addColumnIfMissing(db, 'monitoring_records', 'follow_up_date', 'TEXT')
+    addColumnIfMissing(db, 'monitoring_records', 'conditions_json', 'TEXT')
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS monitoring_source
+        ON monitoring_records(source_module, source_record_id);
+      CREATE INDEX IF NOT EXISTS monitoring_follow_up
+        ON monitoring_records(follow_up_status, follow_up_date);
+    `)
+  },
+}
+
 const migrations = [
   {
     version: 1,
@@ -562,6 +1149,24 @@ const migrations = [
   migrateLocationalDecisionDate,
   migrateLocationalClearanceApproval,
   migratePermitAndCertificateApproval,
+  migrateWorkflowHistory,
+  migrateDocumentsAndPrinting,
+  migrateZaTakesItRole,
+  migrateSharedBarangayNumbers,
+  migrateLcTitleAndBuildingArea,
+  migrateMonitoringModule,
+  migrateZcTaxClassifications,
+  migrateCertificateDocuments,
+  migrateLcCertificateFields,
+  migratePaymentSummarySync,
+  migrateLcConditions,
+  migrateLcBuildingFloors,
+  migrateMonitoringTitleNumber,
+  migrateZcAreaToClassify,
+  migrateZcTaxDeclarations,
+  migrateClearanceReceiptAndOpZc,
+  migrateLcGrossArea,
+  migrateMonitoringFollowUp,
 ]
 
 function backupBeforeMigration(db, fromVersion) {

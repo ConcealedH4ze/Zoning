@@ -182,6 +182,40 @@ export function dismissIssue(id, { reason, user }) {
   return { id: Number(id), status: 'dismissed' }
 }
 
+export function bulkDecide({ ids, action, reason, values = {}, user }) {
+  const list = [
+    ...new Set(
+      (Array.isArray(ids) ? ids : [])
+        .map((id) => Number(id))
+        .filter((id) => Number.isInteger(id) && id > 0),
+    ),
+  ]
+  if (!list.length) throw new HttpError(422, 'Select at least one review item.')
+  if (list.length > 100) throw new HttpError(422, 'Select at most 100 items at a time.')
+  if (!['accept', 'dismiss'].includes(action)) throw new HttpError(422, 'Choose accept or dismiss.')
+  const note = String(reason || '').trim()
+  if (action === 'dismiss' && note.length < 3) {
+    throw new HttpError(422, 'Give a reason for dismissing these items.')
+  }
+  if (action === 'accept') {
+    // A batch is all-or-nothing: one item without a usable value stops it.
+    for (const id of list) {
+      const issue = db.prepare('SELECT suggested_fix FROM record_issues WHERE id = ?').get(id)
+      const proposed = values?.[id] ?? issue?.suggested_fix
+      if (!proposed || /^(enter|check|confirm|review|ask)\b/i.test(String(proposed).trim())) {
+        throw new HttpError(422, `Item #${id} needs a corrected value. Open it individually.`)
+      }
+    }
+  }
+  tx(() => {
+    for (const id of list) {
+      if (action === 'accept') acceptIssue(id, { value: values?.[id], user })
+      else dismissIssue(id, { reason: note, user })
+    }
+  })
+  return { action, count: list.length }
+}
+
 export function insertIssue({ module, recordId = null, category, field = null, rawValue = null, issue, suggestedFix = null, source = 'Zoning proto import' }) {
   db.prepare(
     `INSERT INTO record_issues (module, record_id, category, field, raw_value, issue, suggested_fix, status, source, created_at)

@@ -1,3 +1,7 @@
+import { FOLLOW_UP_STATUS_LABELS } from '../../shared/monitoringConditions.js'
+
+export { FOLLOW_UP_STATUS_LABELS }
+
 export const MODULES = {
   lc: {
     key: 'lc',
@@ -19,11 +23,14 @@ export const MODULES = {
     emptyDescription: 'Encode the first decision to start the registry.',
     missingFieldLabels: {
       doc_date: 'Date',
+      date_received: 'Date of Receipt',
       doc_no: 'Locational Decision No.',
       owner_name: 'Name of Owner',
       barangay_id: 'Location of Property',
       classification_id: 'Zoning Classification',
       land_area: 'Total Land Area',
+      project_type: 'Type of Project',
+      lot_no: 'Lot No.',
       decision: 'Decision',
     },
     // Completion requirements, shared with the server. The Decision is ZA-only
@@ -35,6 +42,8 @@ export const MODULES = {
       barangay_id: 'Location of Property',
       classification_id: 'Zoning Classification',
       land_area: 'Total Land Area',
+      project_type: 'Type of Project',
+      lot_no: 'Lot No.',
     },
   },
   op: {
@@ -92,6 +101,8 @@ export const MODULES = {
       total_area: 'Total Area',
       barangay_id: 'Property Location',
       date_issued: 'Date Issued',
+      lot_no: 'Lot No.',
+      tax_declaration_classifications: 'Classification in the Tax Declaration',
     },
     requiredLabels: {
       doc_no: 'Zoning Certificate No.',
@@ -99,7 +110,47 @@ export const MODULES = {
       total_area: 'Total Area',
       barangay_id: 'Property Location',
       date_issued: 'Date Issued',
+      lot_no: 'Lot No.',
     },
+  },
+
+  monitoring: {
+    key: 'monitoring',
+    path: '/monitoring',
+    label: 'Monitoring',
+    plural: 'Monitoring Records',
+    short: 'Monitoring',
+    docLabel: 'Business Name',
+    dateKey: 'inspection_date',
+    dateLabel: 'Inspection Date',
+    ownerKey: 'business_owner',
+    ownerLabel: 'Business Owner',
+    // Decision and Remarks belong to the inspector on this module, so they are
+    // not ZA-only and are shown to every record role.
+    zaField: null,
+    zaFieldLabel: '',
+    decisionField: null,
+    zaFields: [],
+    description: 'Business inspections recorded by the Monitoring staff.',
+    emptyTitle: 'No monitoring records yet',
+    emptyDescription: 'Record the first business inspection to start the registry.',
+    missingFieldLabels: {
+      inspection_date: 'Inspection Date',
+      business_name: 'Business Name',
+      business_owner: 'Business Owner',
+      barangay_id: 'Location',
+      inspector_id: 'Inspector',
+      decision: 'Decision',
+    },
+    requiredLabels: {
+      inspection_date: 'Inspection Date',
+      business_name: 'Business Name',
+      business_owner: 'Business Owner',
+      barangay_id: 'Location',
+      inspector_id: 'Inspector',
+      decision: 'Decision',
+    },
+    followUpStatusLabels: FOLLOW_UP_STATUS_LABELS,
   },
 }
 

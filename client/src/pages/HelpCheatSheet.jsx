@@ -64,6 +64,16 @@ const SHORTCUTS = [
       'Step 4: Confirm and import. Records are imported safely in one batch. If an error is noticed later, you can undo the import from the Batch history tab.',
     ],
   },
+  {
+    title: '8. Monitoring inspections and follow-ups',
+    items: [
+      'Monitoring tracks compliance checks after issuance: business name, owner, location, lot no., decision (Compliant or Non-compliant), remarks and inspector.',
+      'Daily/weekly rhythm: open Monitoring → For follow-up, work Overdue items first, re-inspect, then mark Resolved with the date resolved. Resolving a case updates Follow-up Status while keeping the original Decision on file.',
+      'Follow-up statuses: No follow-up needed (compliant), For follow-up (needs re-inspection by the due date), Resolved (corrected), Closed (business closed or relocated).',
+      'Optional link: to check a specific LC, ZC or OP, open that record and click “Monitor this record” — or expand “Linked record (optional)” in the Monitoring form — to prefill empty fields and copy LC conditions. Existing typed values are never overwritten without your choice.',
+      'Monitoring inspections are completed directly by Monitoring staff (no ZA approval required) and can be updated as follow-ups are resolved. The Zoning Administrator reviews the monthly Monitoring report.',
+    ],
+  },
 ]
 
 export default function HelpCheatSheet() {
@@ -94,7 +104,7 @@ export default function HelpCheatSheet() {
           <p className="text-[12px] font-semibold uppercase tracking-[0.16em] paper-muted">OCPDC Zoning · City of Laoag</p>
           <h1 className="mt-1 text-[25px] font-bold leading-tight">Quick guide for the desk</h1>
           <p className="mt-1 text-[13.5px] paper-muted">
-            Locational Clearance · Occupancy Permit · Zoning Certificate
+            Locational Clearance · Occupancy Permit · Zoning Certificate · Monitoring
           </p>
         </header>
 

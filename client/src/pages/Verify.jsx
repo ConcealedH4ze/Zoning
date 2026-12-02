@@ -7,6 +7,11 @@ import { formatDate, formatDateTime } from '../lib/format.js'
 import { BrandMark } from '../components/Shell.jsx'
 import { Spinner } from '../components/ui.jsx'
 
+const positiveResult = (value) => {
+  const text = String(value || '')
+  return /grant/i.test(text) || (/compliant/i.test(text) && !/non/i.test(text))
+}
+
 function Row({ label, value }) {
   return (
     <div className="flex items-start justify-between gap-4 border-b border-[var(--border)] px-5 py-3 last:border-0">
@@ -49,6 +54,15 @@ export default function Verify() {
     }
   }, [moduleKey, id, token])
 
+  const data = state.data || {}
+  const form = data.form
+  const formFields = form?.fields || []
+  // The document number is the card's headline; every other captured entry is
+  // listed beneath it in the order the office layout prints them.
+  const headline =
+    formFields.find((entry) => entry.key === 'doc_no') || formFields.find((entry) => entry.key === 'business_name')
+  const formRows = formFields.filter((entry) => entry !== headline)
+
   return (
     <div className="dotted-bg flex min-h-screen flex-col items-center justify-center bg-[var(--bg)] px-4 py-10">
       <div className="w-full max-w-[430px]">
@@ -70,29 +84,89 @@ export default function Verify() {
 
           {state.status === 'valid' ? (
             <>
-              <div className="border-b border-[var(--ok-border)] bg-[var(--ok-soft)] px-5 py-7 text-center">
+              <div className="border-b border-[var(--ok-border)] bg-[var(--ok-soft)] px-5 py-6 text-center">
                 <div className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-[var(--ok)] text-white">
                   <Check size={24} strokeWidth={2.4} />
                 </div>
                 <p className="mt-3 text-[17px] font-semibold text-[var(--ok)]">Valid document</p>
-                <p className="mt-1 text-[12.5px] text-[var(--ink-2)]">Found in the LGU Laoag zoning records.</p>
-              </div>
-              <div>
-                <Row label="Document type" value={state.data.moduleLabel || config?.label} />
-                <Row label="Document no." value={state.data.docNo} />
-                <Row label="Owner" value={state.data.owner} />
-                <Row label="Date" value={formatDate(state.data.date)} />
-                <Row label={state.data.module === 'lc' ? 'Decision' : 'Status'} value={state.data.status} />
-              </div>
-              <div className="border-t border-[var(--border)] bg-[var(--surface-2)] px-5 py-3">
-                <p className="text-[11.5px] leading-relaxed text-[var(--ink-3)]">
-                  Checked {formatDateTime(state.data.checkedAt)}. This page confirms the number above is on record; it does
-                  not show payment details or internal remarks.
+                <p className="mt-1 text-[12.5px] leading-relaxed text-[var(--ink-2)]">
+                  This code is in the Laoag zoning records. The entries below belong to the document it is attached to.
                 </p>
-                {state.data.reference ? (
-                  <p className="mt-1 break-all font-mono text-[10.5px] text-[var(--ink-3)]">Reference {state.data.reference}</p>
-                ) : null}
               </div>
+
+              {formFields.length ? (
+                <>
+                  <div className="bg-[var(--surface-2)] px-4 py-4">
+                    <div className="overflow-hidden rounded-[9px] border border-[var(--border-strong)] bg-white text-[#16150f]">
+                      <div className="border-b border-[#e4dfd2] px-4 py-3 text-center">
+                        <p className="text-[9.5px] font-semibold uppercase tracking-[0.16em] text-[#6b655a]">
+                          City of Laoag · OCPDC Zoning
+                        </p>
+                        <p className="mt-1 text-[13.5px] font-semibold leading-snug">{form.title}</p>
+                        {headline ? (
+                          <p className="mt-1 break-all font-mono text-[12px] text-[#423f37]">{headline.value}</p>
+                        ) : null}
+                      </div>
+                      <dl className="px-4 py-1">
+                        {formRows.map((entry) => (
+                          <div
+                            key={entry.key}
+                            className="grid grid-cols-[38%_minmax(0,1fr)] items-start gap-2 border-b border-[#eae5d8] py-2 last:border-0"
+                          >
+                            <dt className="text-[11px] leading-snug text-[#6b655a]">{entry.label}</dt>
+                            <dd
+                              className={`whitespace-pre-wrap break-words text-[12.5px] font-medium leading-snug ${
+                                entry.key === 'decision'
+                                  ? positiveResult(entry.value)
+                                    ? 'text-[#105d47]'
+                                    : 'text-[#99331f]'
+                                  : 'text-[#16150f]'
+                              }`}
+                            >
+                              {entry.value}
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                      <div className="border-t border-[#e4dfd2] bg-[#fbf8f1] px-4 py-2 text-center">
+                        <p className="text-[10px] leading-relaxed text-[#6b655a]">
+                          Checked {formatDateTime(data.checkedAt)}
+                        </p>
+                      </div>
+                    </div>
+                    {data.reference ? (
+                      <p className="mt-2 break-all text-center font-mono text-[10px] text-[var(--ink-3)]">
+                        Reference {data.reference}
+                      </p>
+                    ) : null}
+                  </div>
+                  <div className="border-t border-[var(--border)] px-5 py-3">
+                    <p className="text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+                      These are the details captured for this document in the zoning records. Only the signed, printed
+                      copy is official; payment details and internal remarks are not shown here.
+                    </p>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <Row label="Document type" value={data.moduleLabel || config?.label} />
+                    <Row label="Document no." value={data.docNo} />
+                    <Row label="Owner" value={data.owner} />
+                    <Row label="Date" value={formatDate(data.date)} />
+                    <Row label={data.module === 'lc' ? 'Decision' : 'Status'} value={data.status} />
+                  </div>
+                  <div className="border-t border-[var(--border)] bg-[var(--surface-2)] px-5 py-3">
+                    <p className="text-[11.5px] leading-relaxed text-[var(--ink-3)]">
+                      Checked {formatDateTime(data.checkedAt)}. This page confirms the number above is on record; it does
+                      not show payment details or internal remarks.
+                    </p>
+                    {data.reference ? (
+                      <p className="mt-1 break-all font-mono text-[10.5px] text-[var(--ink-3)]">Reference {data.reference}</p>
+                    ) : null}
+                  </div>
+                </>
+              )}
             </>
           ) : null}
 

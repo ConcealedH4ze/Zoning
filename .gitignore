@@ -13,8 +13,11 @@ data/
 
 # Test data & logs
 .test-data/
+test-results/
+playwright-report/
 .test-import/
 .test-scratch/
+.playtest-import/
 *.log
 *.pid
 

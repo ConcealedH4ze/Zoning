@@ -68,6 +68,17 @@ export function AuthProvider({ children }) {
     setExpired(false)
   }, [])
 
+  const logoutEverywhere = useCallback(async () => {
+    try {
+      await api.post('/auth/logout-all', {})
+    } catch {
+      /* the local session is cleared regardless */
+    }
+    clearZaBypass()
+    setUser(null)
+    setExpired(false)
+  }, [])
+
   const refresh = useCallback(async () => {
     const data = await api.get('/auth/me')
     setUser(data.user)
@@ -87,6 +98,7 @@ export function AuthProvider({ children }) {
         login,
         register,
         logout,
+        logoutEverywhere,
         refresh,
         permissions: user?.permissions,
       }}

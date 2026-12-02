@@ -615,6 +615,65 @@ html.dark[data-contrast='high'] {
     animation: page-in 0.18s ease-out both;
   }
 
+  /* Certificate preview: a settled PDF that cross-fades, instead of a whole
+     sheet that blinks out to a pulsing skeleton on every re-render. */
+  .pdf-stage {
+    position: relative;
+    background: var(--surface-2);
+  }
+  .pdf-stage iframe {
+    display: block;
+    background: #ffffff;
+    animation: pdf-in 0.32s ease-out both;
+  }
+  .pdf-veil {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    background: rgba(255, 255, 255, 0.5);
+    opacity: 0;
+    transition: opacity 0.28s ease;
+    pointer-events: none;
+  }
+  .dark .pdf-veil {
+    background: rgba(24, 24, 21, 0.45);
+  }
+  .pdf-veil.is-busy {
+    opacity: 1;
+  }
+  .pdf-veil-card {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    padding: 7px 13px;
+    font-size: 12.5px;
+    color: var(--ink-2);
+    box-shadow: var(--shadow-sm);
+  }
+  .pdf-progress {
+    position: relative;
+    display: block;
+    width: 72px;
+    height: 3px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--border);
+  }
+  .pdf-progress::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    width: 38%;
+    border-radius: inherit;
+    background: var(--accent);
+    animation: pdf-progress 1.2s ease-in-out infinite;
+  }
+
   .saved-line {
     display: inline-flex;
     align-items: center;
@@ -713,6 +772,24 @@ html.dark[data-contrast='high'] {
   }
   50% {
     opacity: 0.55;
+  }
+}
+
+@keyframes pdf-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes pdf-progress {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(280%);
   }
 }
 

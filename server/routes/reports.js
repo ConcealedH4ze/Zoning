@@ -17,7 +17,7 @@ router.get(
   '/export',
   requireRole('monitoring', 'za'),
   wrap(async (req, res) => {
-    const module = ['lc', 'zc', 'op'].includes(req.query.module) ? req.query.module : 'lc'
+    const module = ['lc', 'zc', 'op', 'monitoring'].includes(req.query.module) ? req.query.module : 'lc'
     const year = req.query.year === 'undated' ? 'undated' : Number(req.query.year) || defaultYear()
     const result = await buildReportExport(module, year)
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')

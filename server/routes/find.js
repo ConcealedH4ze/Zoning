@@ -8,14 +8,20 @@ import { wrap } from '../util.js'
 const router = express.Router()
 router.use(requireAuth, requireRecordAccess)
 
-const MODULES = ['lc', 'op', 'zc']
-const LABELS = { lc: 'Locational Clearance', op: 'Occupancy Permit', zc: 'Zoning Certificate' }
+const NUMBERING_MODULES = ['lc', 'op', 'zc']
+const MODULES = ['lc', 'op', 'zc', 'monitoring']
+const LABELS = {
+  lc: 'Locational Clearance',
+  op: 'Occupancy Permit',
+  zc: 'Zoning Certificate',
+  monitoring: 'Monitoring',
+}
 
 router.get(
   '/numbering/:module/next',
   wrap(async (req, res) => {
     const module = req.params.module
-    if (!MODULES.includes(module)) {
+    if (!NUMBERING_MODULES.includes(module)) {
       res.status(404).json({ error: 'Unknown record type.' })
       return
     }
@@ -32,10 +38,12 @@ router.get(
       res.json({ q, groups: [], total: 0 })
       return
     }
+    const canViewMonitoring = req.user.role === 'monitoring' || req.user.role === 'za'
+    const allowedModules = canViewMonitoring ? MODULES : NUMBERING_MODULES
     const results = []
     const seen = new Set()
-    for (const module of MODULES) {
-      const queries = [q, ...searchAliases(module, q)]
+    for (const module of allowedModules) {
+      const queries = module === 'monitoring' ? [q] : [q, ...searchAliases(module, q)]
       for (const term of queries) {
         let result
         try {
@@ -51,9 +59,20 @@ router.get(
             module,
             moduleLabel: LABELS[module],
             id: row.id,
-            doc_no: row.doc_no,
-            owner: module === 'zc' ? row.registered_owner : row.owner_name,
-            date: module === 'lc' ? row.doc_date : row.date_issued,
+            doc_no: module === 'monitoring' ? null : row.doc_no,
+            business_name: module === 'monitoring' ? row.business_name : undefined,
+            owner:
+              module === 'zc'
+                ? row.registered_owner
+                : module === 'monitoring'
+                  ? row.business_owner
+                  : row.owner_name,
+            date:
+              module === 'lc'
+                ? row.doc_date
+                : module === 'monitoring'
+                  ? row.inspection_date
+                  : row.date_issued,
             status: row.status,
             location: row.location,
           })
@@ -112,7 +131,19 @@ router.get(
           )
           .all(...lcIds)
       : []
-    const records = [...lcs, ...zcs, ...ops].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')))
+    const canViewMonitoring = req.user.role === 'monitoring' || req.user.role === 'za'
+    const mons = canViewMonitoring
+      ? db
+          .prepare(
+            `SELECT r.id, NULL AS doc_no, r.business_name, r.business_owner AS owner_name,
+                    r.inspection_date AS date, r.decision AS status, r.follow_up_status, 'monitoring' AS module
+               FROM monitoring_records r WHERE r.deleted_at IS NULL AND ${clauses}`,
+          )
+          .all(...args)
+      : []
+    const records = [...lcs, ...zcs, ...ops, ...mons].sort((a, b) =>
+      String(a.date || '').localeCompare(String(b.date || '')),
+    )
     res.json({ records, events: records })
   }),
 )

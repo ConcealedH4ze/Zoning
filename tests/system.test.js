@@ -162,14 +162,14 @@ before(async () => {
 
   admin = new Client()
   const setup = await admin.post('/api/auth/register', {
-    name: 'IT Administrator',
-    username: 'IT_Admin_Test',
+    name: 'System Administrator',
+    username: 'System_Admin_Test',
     password: 'AdminPass123!',
     role: 'admin',
   })
   assert.equal(setup.status, 201, setup.text)
   assert.equal(setup.body.user.role, 'admin')
-  users.IT_Admin_Test = setup.body.user.id
+  users.System_Admin_Test = setup.body.user.id
 
   za = await registerAndApprove('za_test', 'Zoning Administrator', 'za')
   encoder = await registerAndApprove('encoder_test', 'Record Encoder', 'encoder')
@@ -197,51 +197,57 @@ after(async () => {
   fs.rmSync(testDir, { recursive: true, force: true })
 })
 
-test('IT Administrator runs accounts and backups but not zoning classifications', async () => {
+test('Zoning Administrator runs accounts, backups and classifications alongside records', async () => {
   const pending = new Client()
   const registration = await pending.post('/api/auth/register', {
-    name: 'IT Role Test',
-    username: 'it_role_test',
+    name: 'ZA System Test',
+    username: 'za_system_test',
     password: 'InitialPass123!',
     role: 'encoder',
   })
   assert.equal(registration.status, 201, registration.text)
-  const id = await userIdFor('it_role_test')
+  const id = await userIdFor('za_system_test')
   const approval = await admin.post(`/api/users/${id}/approve`, {})
   assert.equal(approval.status, 200, approval.text)
-  const promoted = await admin.patch(`/api/users/${id}`, { role: 'it_admin' })
+  const promoted = await admin.patch(`/api/users/${id}`, { role: 'za' })
   assert.equal(promoted.status, 200, promoted.text)
 
-  const itAdmin = new Client()
-  const login = await itAdmin.post('/api/auth/login', { username: 'it_role_test', password: 'InitialPass123!' })
+  const zaAdmin = new Client()
+  const login = await zaAdmin.post('/api/auth/login', { username: 'za_system_test', password: 'InitialPass123!' })
   assert.equal(login.status, 200, login.text)
-  assert.equal(login.body.user.roleLabel, 'IT Administrator')
+  assert.equal(login.body.user.roleLabel, 'Zoning Administrator')
   const permissions = login.body.user.permissions
   assert.equal(permissions.canManageUsers, true)
   assert.equal(permissions.canManageBackups, true)
   assert.equal(permissions.canViewAdminAudit, true)
   assert.equal(permissions.canAccessSettings, true)
-  assert.equal(permissions.canManageClassifications, false)
-  assert.equal(permissions.canViewRecords, false)
+  assert.equal(permissions.canManageClassifications, true)
+  assert.equal(permissions.canViewRecords, true)
   assert.equal(permissions.canAssignRoles, true)
 
-  const classification = await itAdmin.post('/api/classifications', { name: 'IT Should Not Add This' })
-  assert.equal(classification.status, 403, classification.text)
-  const rename = await itAdmin.patch(`/api/classifications/${classificationId}`, { name: 'IT Rename' })
-  assert.equal(rename.status, 403, rename.text)
+  const classification = await zaAdmin.post('/api/classifications', { name: 'ZA Can Add This' })
+  assert.equal(classification.status, 201, classification.text)
+  const rename = await zaAdmin.patch(`/api/classifications/${classification.body.classification.id}`, {
+    name: 'ZA Rename',
+  })
+  assert.equal(rename.status, 200, rename.text)
 
-  const backups = await itAdmin.get('/api/admin/backups')
+  const backups = await zaAdmin.get('/api/admin/backups')
   assert.equal(backups.status, 200, backups.text)
-  const overview = await itAdmin.get('/api/admin/overview')
+  const overview = await zaAdmin.get('/api/admin/overview')
   assert.equal(overview.status, 200, overview.text)
-  const audit = await itAdmin.get('/api/audit')
+  const audit = await zaAdmin.get('/api/audit')
   assert.equal(audit.status, 200, audit.text)
-  const accounts = await itAdmin.get('/api/users')
+  const sessions = await zaAdmin.get('/api/audit/sessions')
+  assert.equal(sessions.status, 200, sessions.text)
+  const accounts = await zaAdmin.get('/api/users')
   assert.equal(accounts.status, 200, accounts.text)
+  const verification = await zaAdmin.get('/api/verification')
+  assert.equal(verification.status, 200, verification.text)
 
-  const records = await itAdmin.get('/api/lc')
-  assert.equal(records.status, 403, records.text)
-  assert.equal(records.body.code, 'admin_no_record_access')
+  // The same account still does zoning work.
+  const records = await zaAdmin.get('/api/lc')
+  assert.equal(records.status, 200, records.text)
 
   // Approval keeps the role the employee requested and cannot be used to assign one.
   const requested = new Client()
@@ -253,41 +259,46 @@ test('IT Administrator runs accounts and backups but not zoning classifications'
   })
   assert.equal(requestedRegistration.status, 201, requestedRegistration.text)
   const requestedId = await userIdFor('requested_za')
-  const approvedAsRequested = await itAdmin.post(`/api/users/${requestedId}/approve`, { role: 'encoder' })
+  const approvedAsRequested = await zaAdmin.post(`/api/users/${requestedId}/approve`, { role: 'encoder' })
   assert.equal(approvedAsRequested.status, 200, approvedAsRequested.text)
   assert.equal(approvedAsRequested.body.user.role, 'za')
   assert.equal(approvedAsRequested.body.user.roleLabel, 'Zoning Administrator')
 
-  // An IT Administrator can grant the Administrator role and later take it back.
-  const promotedToAdmin = await itAdmin.patch(`/api/users/${requestedId}`, { role: 'admin' })
+  // The ZA can grant the Administrator role and later take it back.
+  const promotedToAdmin = await zaAdmin.patch(`/api/users/${requestedId}`, { role: 'admin' })
   assert.equal(promotedToAdmin.status, 200, promotedToAdmin.text)
   assert.equal(promotedToAdmin.body.user.role, 'admin')
   assert.equal(promotedToAdmin.body.user.roleLabel, 'Administrator')
-  const demotedBack = await itAdmin.patch(`/api/users/${requestedId}`, { role: 'za' })
+  const demotedBack = await zaAdmin.patch(`/api/users/${requestedId}`, { role: 'za' })
   assert.equal(demotedBack.status, 200, demotedBack.text)
   assert.equal(demotedBack.body.user.role, 'za')
 
-  const forbiddenRole = await new Client().post('/api/auth/register', {
-    name: 'Sneaky Admin',
-    username: 'sneaky_admin',
-    password: 'InitialPass123!',
-    role: 'admin',
-  })
-  assert.equal(forbiddenRole.status, 422, forbiddenRole.text)
-  assert.ok(forbiddenRole.body.fieldErrors?.role)
+  for (const [username, role] of [
+    ['sneaky_admin', 'admin'],
+    ['sneaky_it', 'it_admin'],
+  ]) {
+    const forbiddenRole = await new Client().post('/api/auth/register', {
+      name: `Sneaky ${role}`,
+      username,
+      password: 'InitialPass123!',
+      role,
+    })
+    assert.equal(forbiddenRole.status, 422, forbiddenRole.text)
+    assert.ok(forbiddenRole.body.fieldErrors?.role)
+  }
 
   const adminClassification = await admin.post('/api/classifications', { name: 'Admin Only Classification' })
   assert.equal(adminClassification.status, 201, adminClassification.text)
 })
 
-test('Zoning Administrator manages zoning classifications but not backups or accounts', async () => {
+test('IT Administrator role is gone and its duties sit with the Zoning Administrator', async () => {
   const me = await za.get('/api/auth/me')
   assert.equal(me.status, 200, me.text)
   const permissions = me.body.user.permissions
   assert.equal(permissions.canManageClassifications, true)
   assert.equal(permissions.canAccessSettings, true)
-  assert.equal(permissions.canManageBackups, false)
-  assert.equal(permissions.canManageUsers, false)
+  assert.equal(permissions.canManageBackups, true)
+  assert.equal(permissions.canManageUsers, true)
 
   const created = await za.post('/api/classifications', { name: 'ZA Classification' })
   assert.equal(created.status, 201, created.text)
@@ -298,11 +309,17 @@ test('Zoning Administrator manages zoning classifications but not backups or acc
   assert.equal(renamed.body.classification.name, 'ZA Classification Renamed')
 
   const backups = await za.get('/api/admin/backups')
-  assert.equal(backups.status, 403, backups.text)
+  assert.equal(backups.status, 200, backups.text)
   const accounts = await za.get('/api/users')
-  assert.equal(accounts.status, 403, accounts.text)
+  assert.equal(accounts.status, 200, accounts.text)
   const overview = await za.get('/api/admin/overview')
-  assert.equal(overview.status, 403, overview.text)
+  assert.equal(overview.status, 200, overview.text)
+
+  const lookups = await za.get('/api/lookups')
+  assert.equal(lookups.status, 200, lookups.text)
+  const slugs = lookups.body.roles.map((role) => role.slug)
+  assert.ok(!slugs.includes('it_admin'), 'The IT Administrator role must no longer exist.')
+  assert.deepEqual(slugs.sort(), ['admin', 'encoder', 'monitoring', 'za'])
 })
 
 test('Admin is rejected by every zoning-record and dashboard endpoint', async () => {
@@ -359,7 +376,7 @@ test('Admin is rejected by every zoning-record and dashboard endpoint', async ()
 
   const userList = await admin.get('/api/users')
   assert.equal(userList.status, 200)
-  const selfDemote = await admin.patch(`/api/users/${users.IT_Admin_Test}`, { role: 'za' })
+  const selfDemote = await admin.patch(`/api/users/${users.System_Admin_Test}`, { role: 'za' })
   assert.equal(selfDemote.status, 409, selfDemote.text)
   assert.equal(selfDemote.body.code, 'self_change')
   const stillAdmin = await admin.get('/api/auth/me')
@@ -385,23 +402,59 @@ test('Barangays are created, reused, renamed and audited inline', async () => {
   assert.equal(reused.body.created, false)
   assert.equal(reused.body.barangay.id, id)
 
-  const numberConflict = await encoder.post('/api/barangays', { number: '77', name: 'Another Name' })
-  assert.equal(numberConflict.status, 409, numberConflict.text)
-  assert.equal(numberConflict.body.code, 'barangay_conflict')
-  assert.equal(numberConflict.body.existing.id, id)
+  // A number can be shared by several places; only the name is unique.
+  const sharedNumber = await encoder.post('/api/barangays', { number: '77', name: 'Another Name' })
+  assert.equal(sharedNumber.status, 201, sharedNumber.text)
+  assert.equal(sharedNumber.body.created, true)
+  assert.equal(sharedNumber.body.barangay.number, '77')
 
-  const nameConflict = await encoder.post('/api/barangays', { number: '78', name: 'San Jose' })
-  assert.equal(nameConflict.status, 409, nameConflict.text)
-  assert.equal(nameConflict.body.code, 'barangay_conflict')
-  assert.equal(nameConflict.body.existing.number, '77')
+  const withoutNumber = await encoder.post('/api/barangays', { name: 'No Number Place' })
+  assert.equal(withoutNumber.status, 201, withoutNumber.text)
+  assert.equal(withoutNumber.body.barangay.number, null)
 
-  const lettered = await encoder.post('/api/barangays', { number: '51-a', name: 'Nangalisan' })
+  const blankNumber = await encoder.post('/api/barangays', { number: '  ', name: 'Blank Number Place' })
+  assert.equal(blankNumber.status, 201, blankNumber.text)
+  assert.equal(blankNumber.body.barangay.number, null)
+
+  // The reported case: 51-A Nalbo on file must not block 51-A Nangalisan.
+  const nalbo = await encoder.post('/api/barangays', { number: '51-A', name: 'Nalbo' })
+  assert.equal(nalbo.status, 201, nalbo.text)
+  const nangalisan = await encoder.post('/api/barangays', { number: '51-A', name: 'Nangalisan' })
+  assert.equal(nangalisan.status, 201, nangalisan.text)
+  assert.equal(nangalisan.body.barangay.number, '51-A')
+  assert.notEqual(nangalisan.body.barangay.id, nalbo.body.barangay.id)
+
+  // Same name with a different number (e.g. 51-A Nalbo and 51-B Nalbo) is also allowed.
+  const sharedName = await encoder.post('/api/barangays', { number: '78', name: 'San Jose' })
+  assert.equal(sharedName.status, 201, sharedName.text)
+  assert.equal(sharedName.body.created, true)
+  assert.equal(sharedName.body.barangay.number, '78')
+  assert.equal(sharedName.body.barangay.name, 'San Jose')
+  assert.notEqual(sharedName.body.barangay.id, id)
+
+  const nalboB = await encoder.post('/api/barangays', { number: '51-B', name: 'Nalbo' })
+  assert.equal(nalboB.status, 201, nalboB.text)
+  assert.equal(nalboB.body.barangay.number, '51-B')
+  assert.notEqual(nalboB.body.barangay.id, nalbo.body.barangay.id)
+
+  const lettered = await encoder.post('/api/barangays', { number: '51-b', name: 'Letter Code' })
   assert.equal(lettered.status, 201, lettered.text)
-  assert.equal(lettered.body.barangay.number, '51-A')
+  assert.equal(lettered.body.barangay.number, '51-B')
 
   const invalid = await encoder.post('/api/barangays', { number: '12!', name: 'Bad Number' })
   assert.equal(invalid.status, 422, invalid.text)
-  assert.equal(invalid.body.fieldErrors.number, 'Enter a barangay number or code, such as 51, 51-A or 51B.')
+  assert.equal(
+    invalid.body.fieldErrors.number,
+    'Enter a barangay number or code, such as 51, 51-A or 51B, or leave it blank.',
+  )
+
+  // A name-only barangay still renders as a readable location on a record.
+  const numberlessRecord = await encoder.post(
+    '/api/lc',
+    lcComplete({ doc_no: 'LC-NO-NUMBER', owner_name: 'No Number Owner', barangay_id: withoutNumber.body.barangay.id }),
+  )
+  assert.equal(numberlessRecord.status, 201, numberlessRecord.text)
+  assert.equal(numberlessRecord.body.record.location, 'Brgy. No Number Place')
 
   const renamed = await encoder.put(`/api/barangays/${id}`, { number: '77', name: 'San Jose Proper' })
   assert.equal(renamed.status, 200, renamed.text)
@@ -441,10 +494,12 @@ test('Barangay approval: nothing created until approved, near-match suggestion, 
     'Zoning Classification',
     'Total Land Area (sq. m.)',
     'Decision',
+    'Type of Project',
+    'Lot No.',
   ])
-  sheet.addRow(['2026-03-01', 'LC-IMPORT-0001', 'Imported Owner', 'Brgy. 88 \u2013 Imported Barangay', 'R1', '100.00', 'Granted'])
+  sheet.addRow(['2026-03-01', 'LC-IMPORT-0001', 'Imported Owner', 'Brgy. 88 \u2013 Imported Barangay', 'R1', '100.00', 'Granted', 'Residential', 'LOT-IMP-1'])
   // A row missing a required value is imported as a draft, not rejected.
-  sheet.addRow(['2026-03-02', 'LC-IMPORT-0002', 'Draft Import Owner', 'Brgy. 88 \u2013 Imported Barangay', 'R1', '', 'Granted'])
+  sheet.addRow(['2026-03-02', 'LC-IMPORT-0002', 'Draft Import Owner', 'Brgy. 88 \u2013 Imported Barangay', 'R1', '', 'Granted', 'Residential', 'LOT-IMP-2'])
   const form = new FormData()
   form.append(
     'file',
@@ -528,7 +583,7 @@ test('Encoder and Monitoring cannot write ZA-only fields', async () => {
     { remarks: { from: '', to: 'Monitoring cannot write this' } },
     { decision: { from: null, to: 'Granted' } },
   ]) {
-    const viaMerge = await monitoring.patch(`/api/lc/${id}/merge`, { version, changes })
+    const viaMerge = await encoder.patch(`/api/lc/${id}/merge`, { version, changes })
     assert.equal(viaMerge.status, 403, viaMerge.text)
     assert.equal(viaMerge.body.code, 'za_field_forbidden')
   }
@@ -546,6 +601,57 @@ test('Encoder and Monitoring cannot write ZA-only fields', async () => {
   })
   assert.equal(zaEdit.status, 200, zaEdit.text)
   assert.equal(zaEdit.body.record.remarks, 'ZA approved remark')
+})
+
+test('Monitoring observes and reports on zoning records but never changes them', async () => {
+  const created = await encoder.post('/api/lc', lcDraft({ doc_no: 'LC-MON-READONLY' }))
+  assert.equal(created.status, 201, created.text)
+  const id = created.body.record.id
+  const version = created.body.record.version
+
+  // Reading, exporting and reporting stay open to the Monitoring role.
+  for (const path of [
+    `/api/lc/${id}`,
+    '/api/lc?q=LC-MON-READONLY',
+    `/api/lc/${id}/qr`,
+    '/api/lc/export?format=csv',
+    '/api/reports',
+  ]) {
+    const read = await monitoring.get(path)
+    assert.equal(read.status, 200, `${path}: ${read.text}`)
+  }
+
+  // Every write on LC, OP and ZC is refused with a clear code.
+  const writes = [
+    ['post', '/api/lc', lcDraft({ doc_no: 'LC-MON-READONLY-2' })],
+    ['put', `/api/lc/${id}`, { ...lcDraft({ doc_no: 'LC-MON-READONLY' }), version }],
+    ['patch', `/api/lc/${id}/merge`, { version, changes: { lot_no: { from: null, to: 'LOT-MON' } } }],
+    ['post', '/api/op', { doc_no: 'OP-MON-READONLY', owner_name: 'Read Only Owner' }],
+    ['post', '/api/zc', { doc_no: 'ZC-MON-READONLY', registered_owner: 'Read Only Owner' }],
+    ['post', '/api/lc/import/preview', {}],
+    ['delete', `/api/lc/${id}`, null],
+  ]
+  for (const [method, path, body] of writes) {
+    const refused =
+      method === 'delete'
+        ? await monitoring.del(path)
+        : await monitoring.request(path, { method: method.toUpperCase(), body })
+    assert.equal(refused.status, 403, `${method} ${path}: ${refused.text}`)
+    assert.equal(refused.body.code, 'read_only', `${method} ${path}`)
+  }
+
+  // The inspector still collects and edits his own inspection records.
+  const inspection = await monitoring.post('/api/monitoring', {
+    inspection_date: '2026-05-01',
+    business_name: 'Read-only role shop',
+  })
+  assert.equal(inspection.status, 201, inspection.text)
+  const edited = await monitoring.patch(`/api/monitoring/${inspection.body.record.id}/merge`, {
+    version: inspection.body.record.version,
+    changes: { business_owner: { from: null, to: 'Observer Owner' } },
+  })
+  assert.equal(edited.status, 200, edited.text)
+  assert.equal(edited.body.record.business_owner, 'Observer Owner')
 })
 
 test('Status is derived from required fields and completed records are sticky', async () => {
@@ -588,7 +694,7 @@ test('Status is derived from required fields and completed records are sticky', 
   assert.equal(Number(unchanged.body.record.land_area), 120.5)
 
   // The same guard applies to a concurrent field-level merge.
-  const blankMerge = await monitoring.patch(`/api/lc/${draft.id}/merge`, {
+  const blankMerge = await encoder.patch(`/api/lc/${draft.id}/merge`, {
     version: unchanged.body.record.version,
     changes: { land_area: { from: 120.5, to: null } },
   })
@@ -630,6 +736,7 @@ test('Every module derives its own complete status', async () => {
   const zc = await encoder.post('/api/zc', {
     doc_no: 'ZC-DERIVE-0001',
     registered_owner: 'Derived ZC Owner',
+    lot_no: 'LOT-DERIVE',
     total_area: '50.00',
     barangay_id: barangayId,
     date_issued: '2026-04-01',
@@ -724,7 +831,7 @@ test('Field-level merge applies independent edits and conflicts on the same fiel
   assert.deepEqual(first.body.merged_fields, ['owner_name'])
   assert.equal(first.body.record.version, 2)
 
-  const second = await monitoring.patch(`/api/lc/${base.id}/merge`, {
+  const second = await encoder.patch(`/api/lc/${base.id}/merge`, {
     version: base.version,
     changes: { lot_no: { from: 'Lot One', to: 'Lot Two' } },
   })
@@ -733,7 +840,7 @@ test('Field-level merge applies independent edits and conflicts on the same fiel
   assert.equal(second.body.record.version, 3)
   assert.equal(second.body.record.owner_name, 'Owner Two')
 
-  const both = await monitoring.patch(`/api/lc/${base.id}/merge`, {
+  const both = await encoder.patch(`/api/lc/${base.id}/merge`, {
     version: second.body.record.version,
     changes: { owner_name: { from: 'Owner Two', to: 'Owner Three' } },
   })
@@ -772,7 +879,7 @@ test('Field-level merge handles the ZC area breakdown', async () => {
   assert.equal(changed.body.record.areas.length, 1)
   assert.equal(changed.body.record.areas[0].area, 20)
 
-  const stale = await monitoring.patch(`/api/zc/${base.id}/merge`, {
+  const stale = await encoder.patch(`/api/zc/${base.id}/merge`, {
     version: changed.body.record.version,
     changes: {
       areas: {
@@ -783,6 +890,141 @@ test('Field-level merge handles the ZC area breakdown', async () => {
   })
   assert.equal(stale.status, 409, stale.text)
   assert.equal(stale.body.conflicts[0].field, 'areas')
+})
+
+test('ZC tax declaration classifications are a repeatable free-text list', async () => {
+  const created = await encoder.post('/api/zc', {
+    doc_no: 'ZC-TAX-0001',
+    registered_owner: 'Tax Classification Owner',
+    tax_declaration_classifications: ['Residential', 'Commercial'],
+  })
+  assert.equal(created.status, 201, created.text)
+  assert.deepEqual(created.body.record.tax_declaration_classifications, ['Residential', 'Commercial'])
+  assert.equal(created.body.record.tax_declaration_classification, 'Residential; Commercial')
+  const base = created.body.record
+
+  const changed = await encoder.patch(`/api/zc/${base.id}/merge`, {
+    version: base.version,
+    changes: {
+      tax_declaration_classifications: {
+        from: ['Residential', 'Commercial'],
+        to: ['Residential', 'Commercial', 'Industrial'],
+      },
+    },
+  })
+  assert.equal(changed.status, 200, changed.text)
+  assert.deepEqual(changed.body.record.tax_declaration_classifications, [
+    'Residential',
+    'Commercial',
+    'Industrial',
+  ])
+  assert.equal(changed.body.record.tax_declaration_classification, 'Residential; Commercial; Industrial')
+
+  const stale = await encoder.patch(`/api/zc/${base.id}/merge`, {
+    version: changed.body.record.version,
+    changes: {
+      tax_declaration_classifications: { from: ['Residential'], to: ['Agri'] },
+    },
+  })
+  assert.equal(stale.status, 409, stale.text)
+  assert.equal(stale.body.conflicts[0].field, 'tax_declaration_classifications')
+})
+
+test('Zoning certificate area_to_classify persists, falls back to total_area, exports, and drives warnings', async () => {
+  const created = await encoder.post('/api/zc', {
+    doc_no: 'ZC-PARTIAL-0001',
+    registered_owner: 'Partial Lot Owner',
+    lot_no: 'LOT-PARTIAL',
+    total_area: '500.00',
+    area_to_classify: '200.00',
+    barangay_id: barangayId,
+    date_issued: '2026-04-10',
+    areas: [{ classification_id: classificationId, area: '200.00' }],
+  })
+  assert.equal(created.status, 201, created.text)
+  assert.equal(created.body.record.area_to_classify, 200)
+  assert.deepEqual(created.body.warnings, [])
+
+  const reloaded = await encoder.get(`/api/zc/${created.body.record.id}`)
+  assert.equal(reloaded.status, 200, reloaded.text)
+  assert.equal(reloaded.body.record.area_to_classify, 200)
+
+  // A target that does not match the area rows is now refused, not just warned.
+  const mismatched = await encoder.patch(`/api/zc/${created.body.record.id}/merge`, {
+    version: reloaded.body.record.version,
+    changes: {
+      area_to_classify: { from: 200, to: 250 },
+    },
+  })
+  assert.equal(mismatched.status, 422, mismatched.text)
+  assert.ok(mismatched.body.fieldErrors?.areas)
+
+  const csvPartial = await za.get('/api/zc/export?format=csv&q=Partial%20Lot%20Owner')
+  assert.equal(csvPartial.status, 200, csvPartial.text)
+  assert.match(csvPartial.text, /Area to be Classified \(sq\. m\.\)/)
+  assert.match(csvPartial.text, /500,200/)
+
+  // Clearing both the target and the rows falls back to the total area.
+  const synced = await encoder.patch(`/api/zc/${created.body.record.id}/merge`, {
+    version: reloaded.body.record.version,
+    changes: {
+      area_to_classify: { from: 200, to: '' },
+      areas: { from: reloaded.body.record.areas, to: [] },
+    },
+  })
+  assert.equal(synced.status, 200, synced.text)
+  assert.equal(synced.body.record.area_to_classify, null)
+
+  const csvFallback = await za.get('/api/zc/export?format=csv&q=Partial%20Lot%20Owner')
+  assert.equal(csvFallback.status, 200, csvFallback.text)
+  assert.match(csvFallback.text, /500,500/)
+})
+
+test('Zoning certificate supports multiple tax declarations, merge, remove, and export summary', async () => {
+  const created = await encoder.post('/api/zc', {
+    doc_no: 'ZC-MULTI-TD-0001',
+    registered_owner: 'Multi TD Owner',
+    lot_no: 'LOT-MULTI',
+    total_area: '400.00',
+    barangay_id: barangayId,
+    date_issued: '2026-04-12',
+    tax_declarations: [
+      { td_no: 'T-39207', classification: 'Residential', area: '150.00' },
+      { td_no: 'T-39206', classification: 'Commercial', area: '250.00' },
+      { td_no: 'T-39205', classification: '', area: '' },
+    ],
+  })
+  assert.equal(created.status, 201, created.text)
+  assert.equal(created.body.record.tax_declarations.length, 3)
+  assert.equal(created.body.record.oct_tct_td_no, 'T-39207; T-39206; T-39205')
+
+  const reloaded = await encoder.get(`/api/zc/${created.body.record.id}`)
+  assert.equal(reloaded.status, 200, reloaded.text)
+  assert.deepEqual(
+    reloaded.body.record.tax_declarations.map((r) => r.td_no),
+    ['T-39207', 'T-39206', 'T-39205'],
+  )
+
+  const removedOne = await encoder.patch(`/api/zc/${created.body.record.id}/merge`, {
+    version: reloaded.body.record.version,
+    changes: {
+      tax_declarations: {
+        from: reloaded.body.record.tax_declarations,
+        to: [
+          { td_no: 'T-39207', classification: 'Residential', area: '150.00' },
+          { td_no: 'T-39205', classification: '', area: '' },
+        ],
+      },
+    },
+  })
+  assert.equal(removedOne.status, 200, removedOne.text)
+  assert.equal(removedOne.body.record.tax_declarations.length, 2)
+  assert.equal(removedOne.body.record.oct_tct_td_no, 'T-39207; T-39205')
+
+  const csv = await za.get('/api/zc/export?format=csv&q=Multi%20TD%20Owner')
+  assert.equal(csv.status, 200, csv.text)
+  assert.match(csv.text, /T-39207; T-39205/)
+  assert.match(csv.text, /Tax Declarations \(Detail\)/)
 })
 
 test('Updates require a version', async () => {
@@ -826,6 +1068,14 @@ test('Drafts are excluded from collections, dashboard counts, default export and
   assert.equal(dashboard.status, 200, dashboard.text)
   assert.ok(dashboard.body.drafts.lc >= 1)
   assert.ok(dashboard.body.recent.every((record) => record.doc_no !== 'LC-TOTALS-DRAFT'))
+  assert.equal(typeof dashboard.body.monthCollection, 'number')
+  assert.equal(typeof dashboard.body.monthCollections?.lc, 'number')
+  assert.equal(typeof dashboard.body.monthCollections?.op, 'number')
+  assert.equal(typeof dashboard.body.monthCollections?.zc, 'number')
+  assert.equal(
+    Math.round(dashboard.body.monthCollection * 100),
+    Math.round((dashboard.body.monthCollections.lc + dashboard.body.monthCollections.op + dashboard.body.monthCollections.zc) * 100),
+  )
 
   const exportResponse = await za.get('/api/lc/export?format=csv&q=Totals')
   assert.equal(exportResponse.status, 200, exportResponse.text)
@@ -837,6 +1087,46 @@ test('Drafts are excluded from collections, dashboard counts, default export and
   assert.equal(verification.body.valid, false)
   assert.equal(verification.body.status, 'not_issued')
   assert.equal(verification.body.docNo, undefined)
+})
+
+test('Document numbers sort by year and running number, not as text', async () => {
+  for (const docNo of ['2026-100', '2026-9', '2025-050', '2026-10']) {
+    const created = await encoder.post('/api/lc', {
+      ...lcComplete({ doc_no: docNo, owner_name: 'DocNo Order Owner' }),
+      status: 'complete',
+    })
+    assert.equal(created.status, 201, created.text)
+  }
+
+  // Default list order is document number ascending (2025-050 .. 2026-100).
+  const defaultOrder = await encoder.get('/api/lc?q=DocNo%20Order&pageSize=10')
+  assert.equal(defaultOrder.status, 200, defaultOrder.text)
+  assert.deepEqual(
+    defaultOrder.body.rows.map((row) => row.doc_no),
+    ['2025-050', '2026-9', '2026-10', '2026-100'],
+  )
+
+  const asc = await encoder.get('/api/lc?q=DocNo%20Order&sort=doc_no&dir=asc&pageSize=10')
+  assert.equal(asc.status, 200, asc.text)
+  assert.deepEqual(
+    asc.body.rows.map((row) => row.doc_no),
+    ['2025-050', '2026-9', '2026-10', '2026-100'],
+  )
+
+  const desc = await encoder.get('/api/lc?q=DocNo%20Order&sort=doc_no&dir=desc&pageSize=10')
+  assert.equal(desc.status, 200, desc.text)
+  assert.deepEqual(
+    desc.body.rows.map((row) => row.doc_no),
+    ['2026-100', '2026-10', '2026-9', '2025-050'],
+  )
+
+  // The numeric order survives the page slice: a page of 10 holds all four.
+  const paged = await encoder.get('/api/lc?q=DocNo%20Order&sort=doc_no&dir=asc&pageSize=10&page=1')
+  assert.equal(paged.body.pageSize, 10)
+  assert.deepEqual(
+    paged.body.rows.map((row) => row.doc_no),
+    ['2025-050', '2026-9', '2026-10', '2026-100'],
+  )
 })
 
 test('Every saved record gets a QR at creation and the image never changes', async () => {
@@ -1034,6 +1324,7 @@ test('Occupancy permits and zoning certificates use the same ZA approval lock', 
       payload: {
         doc_no: 'ZC-APPROVAL-0001',
         registered_owner: 'Approval Certificate Owner',
+        lot_no: 'LOT-APPROVAL',
         total_area: '50.00',
         barangay_id: barangayId,
         date_issued: '2026-04-01',
@@ -1061,7 +1352,7 @@ test('Occupancy permits and zoning certificates use the same ZA approval lock', 
     assert.equal(approved.body.record.approved_by, users.za_test)
     assert.ok(approved.body.record.approved_by_name)
 
-    for (const editor of [encoder, monitoring]) {
+    for (const editor of [encoder]) {
       const merge = await editor.patch(`/api/${key}/${created.body.record.id}/merge`, {
         version: approved.body.record.version,
         changes: { owner_name: { from: approved.body.record.owner_name, to: 'Changed Owner' } },
@@ -1144,7 +1435,7 @@ test('ZA fields are absent for other roles and a full PUT never wipes them', asy
   assert.equal(after.body.record.decision, 'Granted')
   assert.equal(after.body.record.remarks, 'ZA only remark')
 
-  const merged = await monitoring.patch(`/api/lc/${id}/merge`, {
+  const merged = await encoder.patch(`/api/lc/${id}/merge`, {
     version: after.body.record.version,
     changes: { lot_no: { from: null, to: 'LOT-REDACT' } },
   })
@@ -1240,6 +1531,9 @@ test('Decision filters, sorting, export columns and dashboard figures are ZA-onl
   assert.ok(zaDashboard.body.decisions)
   assert.ok(zaDashboard.body.decisions.denied >= 1)
   assert.ok(zaDashboard.body.decisions.awaitingDecision >= 1)
+  // The dashboard's to-do list agrees with the ZA inbox badge.
+  const zaInbox = await za.get('/api/za/inbox')
+  assert.equal(zaDashboard.body.decisions.consistency, zaInbox.body.counts.consistency)
 })
 
 test('Monitoring export omits the OP and ZC ZA columns', async () => {
@@ -1255,9 +1549,12 @@ test('Monitoring export omits the OP and ZC ZA columns', async () => {
   assert.ok(zaOpExport.text.split('\r\n')[0].includes(',ZA Comment'))
 })
 
-test('Encoder and Monitoring can import; Encoder cannot export; Monitoring can export; Admin and IT Admin cannot import', async () => {
+test('Encoder and Monitoring can import and export (without ZA columns); Admin and IT Admin cannot import', async () => {
   const encoderExport = await encoder.get('/api/lc/export?format=csv')
-  assert.equal(encoderExport.status, 403)
+  assert.equal(encoderExport.status, 200)
+  const encHeaders = encoderExport.text.replace(/^\uFEFF/, '').split('\r\n')[0].split(',')
+  assert.ok(!encHeaders.includes('Decision'))
+  assert.ok(!encHeaders.some((header) => /Zoning Admin/i.test(header)))
 
   const monitoringExport = await monitoring.get('/api/lc/export?format=csv')
   assert.equal(monitoringExport.status, 200)
@@ -1294,7 +1591,7 @@ test('Encoder and Monitoring can import; Encoder cannot export; Monitoring can e
   assert.equal(encCommit.status, 200, encCommit.text)
   assert.equal(encCommit.body.imported, 1)
 
-  // Monitoring can preview
+  // Monitoring is read-only, so the whole import tree is refused.
   const monForm = new FormData()
   monForm.append(
     'file',
@@ -1304,7 +1601,8 @@ test('Encoder and Monitoring can import; Encoder cannot export; Monitoring can e
     'role-import.xlsx',
   )
   const monPreview = await monitoring.request('/api/lc/import/preview', { method: 'POST', body: monForm })
-  assert.equal(monPreview.status, 200, monPreview.text)
+  assert.equal(monPreview.status, 403, monPreview.text)
+  assert.equal(monPreview.body.code, 'read_only')
 
   // Admin and IT Admin receive 403 on import routes
   const adminPreview = await admin.post('/api/lc/import/preview', {})
@@ -1335,7 +1633,7 @@ test('Admin password reset forces a change and is audit-logged', async () => {
 
   const changed = await forced.post('/api/auth/change-password', {
     currentPassword: 'TempPass123!',
-    newPassword: 'NewPass123!',
+    newPassword: 'NewPass1234!',
   })
   assert.equal(changed.status, 200, changed.text)
   assert.equal(changed.body.user.mustChangePassword, false)
@@ -1349,12 +1647,13 @@ test('Admin password reset forces a change and is audit-logged', async () => {
     (row) => row.action === 'password_reset' && row.entity_id === users.encoder_test,
   )
   assert.ok(entry, 'Password reset must appear in the user audit log.')
-  assert.equal(entry.user_name, 'IT Administrator')
+  assert.equal(entry.user_name, 'System Administrator')
 
   // Restore the shared encoder client's password for a clean handover.
+  // The original password is now in the history and must not be reused.
   const changedBack = await forced.post('/api/auth/change-password', {
-    currentPassword: 'NewPass123!',
-    newPassword: 'InitialPass123!',
+    currentPassword: 'NewPass1234!',
+    newPassword: 'RestoredPass123!',
   })
   assert.equal(changedBack.status, 200, changedBack.text)
 })
@@ -1380,6 +1679,13 @@ test('Schema migration upgrades a populated v1 database, keeps rows complete and
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
     .run('2025-06-01', 'LC-OLD-1', 'lc-old-1', 'Old Owner', 'Granted', now, now)
+  database
+    .prepare(
+      `INSERT INTO zoning_certificates
+         (doc_no, doc_no_norm, registered_owner, tax_declaration_classification, date_issued, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run('ZC-OLD-1', 'zc-old-1', 'Old ZC Owner', 'Residential', '2025-06-01', now, now)
 
   const result = runMigrations(database, { info() {} })
   assert.equal(result.to, LATEST_VERSION)
@@ -1407,6 +1713,18 @@ test('Schema migration upgrades a populated v1 database, keeps rows complete and
   assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'import_batches'").get())
   assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'legacy_qr'").get())
   assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'import_source'").get())
+  assert.ok(
+    database
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'zc_tax_declaration_classifications'")
+      .get(),
+  )
+  const oldZc = database.prepare("SELECT id FROM zoning_certificates WHERE doc_no = 'ZC-OLD-1'").get()
+  const taxRow = database
+    .prepare('SELECT zc_id, name, sort_order FROM zc_tax_declaration_classifications')
+    .get()
+  assert.equal(taxRow.zc_id, oldZc.id)
+  assert.equal(taxRow.name, 'Residential')
+  assert.equal(taxRow.sort_order, 0)
 
   database
     .prepare(
@@ -1646,7 +1964,7 @@ test('Required columns unmapped blocks commit with 422 import_columns_missing', 
 
 test('Non-ZA import strips ZA-only fields and resulting LC verifies as Not valid yet', async () => {
   // Ensure encoder is signed in
-  await encoder.post('/api/auth/login', { username: 'encoder_test', password: 'InitialPass123!' })
+  await encoder.post('/api/auth/login', { username: 'encoder_test', password: 'RestoredPass123!' })
 
   const wb = new ExcelJS.Workbook()
   const sheet = wb.addWorksheet('Locational Clearance_2026')
@@ -1659,6 +1977,8 @@ test('Non-ZA import strips ZA-only fields and resulting LC verifies as Not valid
     'Total Land Area (sq. m.)',
     'Decision',
     'Remarks (Zoning Admin / OR use only)',
+    'Type of Project',
+    'Lot No.',
   ])
   sheet.addRow([
     '2026-05-02',
@@ -1669,6 +1989,8 @@ test('Non-ZA import strips ZA-only fields and resulting LC verifies as Not valid
     '130.00',
     'Granted',
     'Confidential Remarks',
+    'Residential',
+    'LOT-NONZA',
   ])
   const form = new FormData()
   form.append('file', new Blob([await wb.xlsx.writeBuffer()]), 'nonza.xlsx')
@@ -1768,7 +2090,7 @@ test('Same file imported twice triggers reuse warning in preview', async () => {
 })
 
 test('Batch undo soft-deletes unedited records, preserves edited records, and audits the undo', async () => {
-  await encoder.post('/api/auth/login', { username: 'encoder_test', password: 'InitialPass123!' })
+  await encoder.post('/api/auth/login', { username: 'encoder_test', password: 'RestoredPass123!' })
 
   const wb = new ExcelJS.Workbook()
   const sheet = wb.addWorksheet('Locational Clearance_2026')
@@ -1939,8 +2261,8 @@ test('Prompt 2: Non-blocking heads-up, blankSummary, placeholder detection, and 
   const lcAnalysis = lcPrev.body.analysis
 
   // Verify rows with blank optional cells are counted as ready, NOT drafts
-  assert.equal(lcAnalysis.readyCount, 2, 'Rows with blank optional fields must be Ready')
-  assert.equal(lcAnalysis.draftCount, 0, 'No drafts should be created for optional blanks')
+  assert.equal(lcAnalysis.readyCount, 1, 'Only the row with every required field is Ready')
+  assert.equal(lcAnalysis.draftCount, 1, 'A blank Lot No. is now a required field, so that row is a draft')
   assert.equal(lcAnalysis.totalBlankRows, 2, 'Both rows have blank details')
 
   // Verify blankSummary
@@ -2041,7 +2363,7 @@ test('Prompt 2: Non-blocking heads-up, blankSummary, placeholder detection, and 
   zcSheet.addRow([
     'ZC-HEADS-0001',
     'HeadsUp ZC Owner',
-    '',                            // lot_no blank
+    'Lot 30',                      // lot_no
     '',                            // tct blank
     '300.00',
     'Brgy. 1 \u2013 San Lorenzo',
@@ -2082,6 +2404,8 @@ test('Prompt 2: Non-ZA user preview, per-row badges, and blank-rows download str
     'Zoning Classification',
     'Total Land Area (sq. m.)',
     'Building Coverage (sq. m.)', // blank non-ZA optional
+    'Lot No.',
+    'Type of Project',
     'Decision',                   // blank ZA-only
     'Remarks (Zoning Admin / OR use only)', // blank ZA-only
   ])
@@ -2093,6 +2417,8 @@ test('Prompt 2: Non-ZA user preview, per-row badges, and blank-rows download str
     'R1',
     '180.00',
     '',  // building_coverage is blank
+    'LOT-NONZA-HEADS',
+    'Residential',
     '',  // decision is blank
     '',  // remarks is blank
   ])
@@ -2143,7 +2469,7 @@ test('Prompt 2: Non-ZA user preview, per-row badges, and blank-rows download str
   assert.ok(!blankDetailCell.toLowerCase().includes('decision'))
   assert.ok(!blankDetailCell.toLowerCase().includes('remarks'))
 
-  // Test OP for non-ZA (Monitoring)
+  // Test OP for non-ZA (Encoder)
   const opWb = new ExcelJS.Workbook()
   const opSheet = opWb.addWorksheet('Occupancy Permit_LC2026')
   opSheet.addRow([
@@ -2169,7 +2495,7 @@ test('Prompt 2: Non-ZA user preview, per-row badges, and blank-rows download str
 
   const opForm = new FormData()
   opForm.append('file', new Blob([await opWb.xlsx.writeBuffer()]), 'op-redact.xlsx')
-  const opPrev = await monitoring.request('/api/op/import/preview', { method: 'POST', body: opForm })
+  const opPrev = await encoder.request('/api/op/import/preview', { method: 'POST', body: opForm })
   assert.equal(opPrev.status, 200)
   assert.ok(!opPrev.body.analysis.blankSummary.some((s) => s.fieldKey === 'za_comment'))
   assert.ok(!opPrev.body.analysis.readySample[0].blankFields.some((b) => b.field === 'za_comment'))
@@ -2177,7 +2503,7 @@ test('Prompt 2: Non-ZA user preview, per-row badges, and blank-rows download str
   const opDl = await fetch(`${baseUrl}/api/op/import/blank-rows`, {
     method: 'POST',
     headers: {
-      cookie: monitoring.cookie,
+      cookie: encoder.cookie,
       'content-type': 'application/json',
     },
     body: JSON.stringify({
@@ -2213,8 +2539,8 @@ test('Prompt 2: Non-ZA user preview, per-row badges, and blank-rows download str
   zcSheet.addRow([
     'ZC-NONZA-HEADS-0001',
     'Redacted ZC Owner',
-    '',                            // lot_no blank
-    'TCT-1234',
+    'Lot 40',                      // lot_no
+    '',                            // tct blank, kept for the blank-rows download
     '300.00',
     'Brgy. 1 \u2013 San Lorenzo',
     'Residential',
@@ -2315,6 +2641,7 @@ test('Prompt 3: Per-row fill and bulk fill for allow-listed fields across LC, OP
     'Total Land Area (sq. m.)',
     'Building Coverage (sq. m.)',
     'Type of Project',
+    'Lot No.',
   ])
   lcSheet.addRow([
     '2026-06-01',
@@ -2325,6 +2652,7 @@ test('Prompt 3: Per-row fill and bulk fill for allow-listed fields across LC, OP
     '200.00',
     '', // blank
     '', // blank
+    'LOT-P3-0001',
   ])
   lcSheet.addRow([
     '2026-06-02',
@@ -2335,6 +2663,7 @@ test('Prompt 3: Per-row fill and bulk fill for allow-listed fields across LC, OP
     '220.00',
     '', // blank
     '', // blank
+    'LOT-P3-0002',
   ])
   lcSheet.addRow([
     '2026-06-03',
@@ -2345,6 +2674,7 @@ test('Prompt 3: Per-row fill and bulk fill for allow-listed fields across LC, OP
     '', // blank required field -> would be draft
     '', // blank
     '', // blank
+    'LOT-P3-DRAFT',
   ])
 
   const lcForm = new FormData()

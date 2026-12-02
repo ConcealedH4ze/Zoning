@@ -2,10 +2,12 @@ import express from 'express'
 import { db } from '../db.js'
 import { recordAudit } from '../audit.js'
 import { destroyUserSessions, hashPassword, publicUser, requireAuth, requireRole } from '../auth.js'
+import { passwordProblem } from '../passwords.js'
+import { passwordReused, rememberPassword } from '../passwordHistory.js'
 import { HttpError, nowIso, parseId, wrap } from '../util.js'
 
 const router = express.Router()
-router.use(requireAuth, requireRole('admin', 'it_admin'))
+router.use(requireAuth, requireRole('admin', 'za'))
 
 const userSelect = `SELECT u.*, r.label AS role_label, ru.name AS password_reset_by_name
   FROM users u LEFT JOIN roles r ON r.slug = u.role
@@ -24,14 +26,22 @@ function validRole(role) {
 }
 
 function assertOtherAdminRemains(target) {
-  if (!['admin', 'it_admin'].includes(target.role) || target.status !== 'active') return
+  if (!['admin', 'za'].includes(target.role) || target.status !== 'active') return
   const admins = db
-    .prepare("SELECT COUNT(*) AS n FROM users WHERE role IN ('admin', 'it_admin') AND status = 'active' AND id <> ?")
+    .prepare("SELECT COUNT(*) AS n FROM users WHERE role IN ('admin', 'za') AND status = 'active' AND id <> ?")
     .get(target.id)
   if (Number(admins.n) === 0) {
-    throw new HttpError(409, 'At least one active administrator must remain.', { code: 'last_admin' })
+    throw new HttpError(409, 'At least one active account that can manage users must remain.', { code: 'last_admin' })
   }
 }
+
+router.get(
+  '/pending-count',
+  wrap(async (req, res) => {
+    const row = db.prepare("SELECT COUNT(*) AS count FROM users WHERE status = 'pending'").get()
+    res.json({ count: Number(row?.count || 0) })
+  }),
+)
 
 router.get(
   '/',
@@ -84,7 +94,7 @@ router.patch(
     const values = []
     if (req.body?.role !== undefined) {
       if (!req.user.permissions?.canAssignRoles) {
-        throw new HttpError(403, 'Only an Administrator or IT Administrator can assign roles.', {
+        throw new HttpError(403, 'Only an Administrator or Zoning Administrator can assign roles.', {
           code: 'forbidden',
         })
       }
@@ -146,20 +156,22 @@ router.post(
   '/:id/password',
   wrap(async (req, res) => {
     const id = parseId(req.params.id)
-    loadUser(id)
+    const target = loadUser(id)
     const password = String(req.body?.password || '')
-    if (password.length < 8) {
+    const passwordIssue = passwordProblem(password, { username: target.username, name: target.name })
+    if (passwordIssue) {
       throw new HttpError(422, 'Please check the highlighted fields.', {
         code: 'validation',
-        fieldErrors: { password: 'Use at least 8 characters.' },
+        fieldErrors: { password: passwordIssue },
       })
     }
-    if (password.length > 128) {
+    if (await passwordReused(id, password)) {
       throw new HttpError(422, 'Please check the highlighted fields.', {
         code: 'validation',
-        fieldErrors: { password: 'Password is too long.' },
+        fieldErrors: { password: 'That password was used recently. Choose a different one.' },
       })
     }
+    rememberPassword(id, target.password_hash)
     const hash = await hashPassword(password)
     const now = nowIso()
     db.prepare(

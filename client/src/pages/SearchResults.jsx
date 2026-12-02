@@ -98,7 +98,11 @@ export default function SearchResults() {
                   {group.rows.map((row) => (
                     <li key={`${group.module}-${row.id}`} className="py-2.5 first:pt-0 last:pb-0">
                       <Link to={`/${group.module}/${row.id}`} className="flex flex-wrap items-baseline justify-between gap-2 hover:underline">
-                        <span className="font-medium">{row.doc_no || 'Untitled draft'}</span>
+                        <span className="font-medium">
+                          {group.module === 'monitoring'
+                            ? row.business_name || 'Untitled draft'
+                            : row.doc_no || 'Untitled draft'}
+                        </span>
                         <span className="text-[12.5px] text-[var(--ink-3)]">
                           {row.owner || '—'} · {formatDate(row.date)} {row.location ? `· ${row.location}` : ''}
                         </span>

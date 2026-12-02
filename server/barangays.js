@@ -25,23 +25,34 @@ export function validateBarangayInput(body) {
   const number = normalizeBarangayNumber(body?.number)
   const name = normalizeBarangayName(body?.name)
   const fieldErrors = {}
-  if (!NUMBER_PATTERN.test(number)) fieldErrors.number = 'Enter a barangay number or code, such as 51, 51-A or 51B.'
+  // Numbers are optional: several places can carry the same number
+  // (51-A Nalbo and 51-A Nangalisan), so the name is what identifies one.
+  if (number && !NUMBER_PATTERN.test(number)) {
+    fieldErrors.number = 'Enter a barangay number or code, such as 51, 51-A or 51B, or leave it blank.'
+  }
   if (name.length < 2) fieldErrors.name = 'Enter the barangay name.'
   if (name.length > 80) fieldErrors.name = 'Name is too long.'
   if (Object.keys(fieldErrors).length) {
     throw new HttpError(422, 'Please check the highlighted fields.', { code: 'validation', fieldErrors })
   }
-  return { number, name }
+  return { number: number || null, name }
 }
 
 export function listBarangays() {
   return db
-    .prepare('SELECT id, number, name FROM barangays ORDER BY CAST(number AS INTEGER), number COLLATE NOCASE')
+    .prepare(
+      'SELECT id, number, name FROM barangays ORDER BY CAST(number AS INTEGER), number COLLATE NOCASE, name COLLATE NOCASE',
+    )
     .all()
 }
 
-export function findBarangayByNumber(number) {
-  return db.prepare('SELECT id, number, name FROM barangays WHERE number = ? LIMIT 1').get(normalizeBarangayNumber(number))
+/** Every place that carries this number: a number can belong to several. */
+export function listBarangaysByNumber(number) {
+  const clean = normalizeBarangayNumber(number)
+  if (!clean) return []
+  return db
+    .prepare('SELECT id, number, name FROM barangays WHERE number = ? ORDER BY name COLLATE NOCASE')
+    .all(clean)
 }
 
 export function findBarangayByName(name) {
@@ -50,8 +61,26 @@ export function findBarangayByName(name) {
   return db.prepare('SELECT id, number, name FROM barangays WHERE name = ? COLLATE NOCASE LIMIT 1').get(clean)
 }
 
+export function findBarangayByPair(number, name) {
+  const cleanNum = normalizeBarangayNumber(number)
+  const cleanName = normalizeBarangayName(name)
+  if (!cleanName) return null
+  if (!cleanNum) {
+    const matches = db
+      .prepare('SELECT id, number, name FROM barangays WHERE name = ? COLLATE NOCASE')
+      .all(cleanName)
+    return matches.length === 1 ? matches[0] : matches.find((row) => !row.number) || null
+  }
+  return db
+    .prepare('SELECT id, number, name FROM barangays WHERE number = ? AND name = ? COLLATE NOCASE LIMIT 1')
+    .get(cleanNum, cleanName)
+}
+
+const describeBarangay = (barangay) =>
+  barangay.number ? `Brgy. ${barangay.number} \u2013 ${barangay.name}` : `Brgy. ${barangay.name}`
+
 function conflictError(existing, match) {
-  return new HttpError(409, `Brgy. ${existing.number} is already ${existing.name}. Use that?`, {
+  return new HttpError(409, `${describeBarangay(existing)} is already on file. Use that?`, {
     code: 'barangay_conflict',
     existing,
     match,
@@ -61,13 +90,10 @@ function conflictError(existing, match) {
 /** Create a barangay, or return the matching existing one. */
 export function createBarangay({ number, name, userId }) {
   const clean = validateBarangayInput({ number, name })
-  const byNumber = findBarangayByNumber(clean.number)
-  if (byNumber) {
-    if (sameName(byNumber.name, clean.name)) return { barangay: byNumber, created: false }
-    throw conflictError(byNumber, 'number')
+  const existing = findBarangayByPair(clean.number, clean.name)
+  if (existing) {
+    return { barangay: existing, created: false }
   }
-  const byName = findBarangayByName(clean.name)
-  if (byName) throw conflictError(byName, 'name')
 
   const now = nowIso()
   const info = db
@@ -94,14 +120,14 @@ export function updateBarangay({ id, number, name, userId }) {
     return { barangay: existing, changed: false }
   }
 
-  const numberMatch = db
-    .prepare('SELECT id, number, name FROM barangays WHERE number = ? AND id <> ? LIMIT 1')
-    .get(clean.number, id)
-  if (numberMatch) throw conflictError(numberMatch, 'number')
-  const nameMatch = db
-    .prepare('SELECT id, number, name FROM barangays WHERE name = ? COLLATE NOCASE AND id <> ? LIMIT 1')
-    .get(clean.name, id)
-  if (nameMatch) throw conflictError(nameMatch, 'name')
+  // Renumbering or renaming onto an existing (number, name) pair is a conflict;
+  // sharing only a number or only a name with another barangay is allowed.
+  const pairMatch = db
+    .prepare(
+      "SELECT id, number, name FROM barangays WHERE COALESCE(number, '') = ? AND name = ? COLLATE NOCASE AND id <> ? LIMIT 1",
+    )
+    .get(clean.number || '', clean.name, id)
+  if (pairMatch) throw conflictError(pairMatch, 'pair')
 
   db.prepare('UPDATE barangays SET number = ?, name = ?, updated_at = ? WHERE id = ?').run(
     clean.number,
@@ -135,9 +161,8 @@ export function parseBarangayText(value) {
     cleaned.match(/^(.+?)\s+-\s+(.+)$/) ||
     cleaned.match(/^(\d+[A-Za-z0-9._/-]*)\s+(.+)$/)
   if (pair) return { number: pair[1], name: normalizeBarangayName(pair[2]) }
-  if (/^\d[A-Za-z0-9 ._/-]*$/.test(cleaned) || /^[A-Za-z][A-Za-z0-9]*$/.test(cleaned)) {
-    return { number: cleaned, name: null }
-  }
+  // A lone code made of digits (51, 51-A) is a number; a word is a name.
+  if (/^\d[A-Za-z0-9 ._/-]*$/.test(cleaned)) return { number: cleaned, name: null }
   return { number: null, name: cleaned }
 }
 
@@ -149,20 +174,25 @@ export function parseBarangayText(value) {
 export function resolveImportedBarangay(value, userId) {
   const parsed = parseBarangayText(value)
   if (!parsed) return null
-  const byNumber = parsed.number ? findBarangayByNumber(parsed.number) : null
-  if (byNumber) {
-    if (!parsed.name || sameName(byNumber.name, parsed.name)) return byNumber.id
-    throw conflictError(byNumber, 'number')
+  if (parsed.name) {
+    const existing = findBarangayByPair(parsed.number, parsed.name)
+    if (existing) {
+      return existing.id
+    }
+    // A number or name used by other places is fine; the (number, name) pair identifies it.
+    return createBarangay({ number: parsed.number, name: parsed.name, userId }).barangay.id
   }
-  const byName = parsed.name ? findBarangayByName(parsed.name) : null
-  if (byName) {
-    if (!parsed.number) return byName.id
-    throw conflictError(byName, 'name')
+  // Only a number is given, so it has to point at exactly one place.
+  const matches = listBarangaysByNumber(parsed.number)
+  if (matches.length === 1) return matches[0].id
+  if (matches.length > 1) {
+    throw new Error(
+      `Barangay ${parsed.number} matches ${matches.length} places (${matches
+        .map((match) => match.name)
+        .join(', ')}). Add the barangay name.`,
+    )
   }
-  if (!parsed.number || !parsed.name) {
-    throw new Error(`Barangay "${String(value).trim()}" needs both a number and a name.`)
-  }
-  return createBarangay({ number: parsed.number, name: parsed.name, userId }).barangay.id
+  throw new Error(`Barangay "${String(value).trim()}" needs a name.`)
 }
 
 function levenshteinDistance(s1, s2) {
@@ -189,22 +219,10 @@ function levenshteinDistance(s1, s2) {
 export function suggestNearMatchBarangay({ number, name }) {
   const all = listBarangays()
   if (!all.length) return null
-  const cleanNumber = normalizeBarangayNumber(number)
   const cleanName = normalizeBarangayName(name).toLowerCase()
 
-  if (cleanNumber) {
-    const byNumber = all.find((b) => b.number === cleanNumber)
-    if (byNumber) {
-      return {
-        id: byNumber.id,
-        number: byNumber.number,
-        name: byNumber.name,
-        reason: 'same_number',
-        suggestion: `Did you mean Brgy. ${byNumber.number} \u2013 ${byNumber.name}?`,
-      }
-    }
-  }
-
+  // Matching on the number alone would suggest the wrong place now that a
+  // number can be shared, so only the name decides here.
   let best = null
   let bestDist = 4
   for (const b of all) {
@@ -238,13 +256,10 @@ export function suggestNearMatchBarangay({ number, name }) {
 
 export function createApprovedBarangay({ number, name, userId, batchId = null }) {
   const clean = validateBarangayInput({ number, name })
-  const byNumber = findBarangayByNumber(clean.number)
-  if (byNumber) {
-    if (sameName(byNumber.name, clean.name)) return { barangay: byNumber, created: false }
-    throw conflictError(byNumber, 'number')
+  const existing = findBarangayByPair(clean.number, clean.name)
+  if (existing) {
+    return { barangay: existing, created: false }
   }
-  const byName = findBarangayByName(clean.name)
-  if (byName) throw conflictError(byName, 'name')
 
   const now = nowIso()
   const info = db
@@ -271,10 +286,11 @@ export function previewNewBarangays(rows, mapping) {
   rows.forEach((row, rowIndex) => {
     const rawVal = row[Number(mapping.location)]
     const parsed = parseBarangayText(rawVal)
-    if (!parsed?.number || !parsed?.name) return
-    if (!isValidBarangayNumber(parsed.number) || parsed.name.length < 2 || parsed.name.length > 80) return
-    if (findBarangayByNumber(parsed.number) || findBarangayByName(parsed.name)) return
-    const key = `${parsed.number}|${parsed.name.toLowerCase()}`
+    if (!parsed?.name) return
+    if (parsed.name.length < 2 || parsed.name.length > 80) return
+    if (parsed.number && !isValidBarangayNumber(parsed.number)) return
+    if (findBarangayByPair(parsed.number, parsed.name)) return
+    const key = `${parsed.number || ''}|${parsed.name.toLowerCase()}`
     const existing = found.get(key)
     if (existing) {
       existing.count += 1
@@ -282,9 +298,9 @@ export function previewNewBarangays(rows, mapping) {
     } else {
       const nearMatch = suggestNearMatchBarangay(parsed)
       found.set(key, {
-        number: parsed.number,
+        number: parsed.number || null,
         name: parsed.name,
-        label: `Brgy. ${parsed.number} \u2013 ${parsed.name}`,
+        label: parsed.number ? `Brgy. ${parsed.number} \u2013 ${parsed.name}` : `Brgy. ${parsed.name}`,
         count: 1,
         sampleRows: [rowIndex + 1],
         suggestedMatch: nearMatch,

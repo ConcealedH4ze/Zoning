@@ -11,6 +11,7 @@ import RecordDetail from './pages/RecordDetail.jsx'
 import LCForm from './pages/LCForm.jsx'
 import OPForm from './pages/OPForm.jsx'
 import ZCForm from './pages/ZCForm.jsx'
+import MonitoringForm from './pages/MonitoringForm.jsx'
 import Settings from './pages/Settings.jsx'
 import Users from './pages/Users.jsx'
 import AuditLog from './pages/AuditLog.jsx'
@@ -20,7 +21,8 @@ import PrintLabel from './pages/PrintLabel.jsx'
 import HelpCheatSheet from './pages/HelpCheatSheet.jsx'
 import Reports from './pages/Reports.jsx'
 import ReviewQueue from './pages/ReviewQueue.jsx'
-import PrintSettings from './pages/PrintSettings.jsx'
+import ZaInbox from './pages/ZaInbox.jsx'
+import Signatories from './pages/Signatories.jsx'
 import SearchResults from './pages/SearchResults.jsx'
 import PropertyTimeline from './pages/PropertyTimeline.jsx'
 import NotFound from './pages/NotFound.jsx'
@@ -42,7 +44,11 @@ function RequireAuth() {
   const location = useLocation()
   if (loading) return <Splash />
   if (!user) {
-    return <Navigate to="/login" replace state={{ from: `${location.pathname}${location.search}` }} />
+    // Never remember the change-password screen as the place to return to:
+    // on a shared computer the next person to sign in would land there even
+    // though their own password is fine.
+    const from = location.pathname === '/change-password' ? '' : `${location.pathname}${location.search}`
+    return <Navigate to="/login" replace state={from ? { from } : undefined} />
   }
   if (user.mustChangePassword && location.pathname !== '/change-password') {
     return <Navigate to="/change-password" replace />
@@ -53,6 +59,23 @@ function RequireAuth() {
 function RecordOnly({ children }) {
   const { user } = useAuth()
   if (!user?.permissions?.canViewRecords) return <Navigate to="/admin" replace />
+  return children || <Outlet />
+}
+
+function EditorOnly({ children }) {
+  const { user } = useAuth()
+  const location = useLocation()
+  if (user?.permissions?.canEditRecords) return children || <Outlet />
+  // A reader (Monitoring) lands on the record it tried to edit, not on a form
+  // whose autosave the server would refuse.
+  const editing = location.pathname.match(/^\/(lc|op|zc)\/(\d+)\/edit$/)
+  return <Navigate to={editing ? `/${editing[1]}/${editing[2]}` : '/'} replace />
+}
+
+function MonitoringOnly({ children }) {
+  const { user } = useAuth()
+  if (!user?.permissions?.canViewRecords) return <Navigate to="/admin" replace />
+  if (!user?.permissions?.canViewMonitoring) return <Navigate to="/" replace />
   return children || <Outlet />
 }
 
@@ -107,24 +130,32 @@ export default function App() {
           <Route path="search" element={<RecordOnly><SearchResults /></RecordOnly>} />
           <Route path="reports" element={<RecordOnly><Reports /></RecordOnly>} />
           <Route path="review" element={<RecordOnly><ReviewQueue /></RecordOnly>} />
-          <Route path="printing" element={<ZaOnly><PrintSettings /></ZaOnly>} />
+          <Route path="za" element={<ZaOnly><ZaInbox /></ZaOnly>} />
+          <Route path="signatories" element={<ZaOnly><Signatories /></ZaOnly>} />
           <Route path="timeline" element={<RecordOnly><PropertyTimeline /></RecordOnly>} />
 
           <Route element={<RecordOnly />}>
             <Route path="lc" element={<RecordList moduleKey="lc" />} />
-            <Route path="lc/new" element={<LCForm />} />
+            <Route path="lc/new" element={<EditorOnly><LCForm /></EditorOnly>} />
             <Route path="lc/:id" element={<RecordDetail moduleKey="lc" />} />
-            <Route path="lc/:id/edit" element={<LCForm />} />
+            <Route path="lc/:id/edit" element={<EditorOnly><LCForm /></EditorOnly>} />
 
             <Route path="op" element={<RecordList moduleKey="op" />} />
-            <Route path="op/new" element={<OPForm />} />
+            <Route path="op/new" element={<EditorOnly><OPForm /></EditorOnly>} />
             <Route path="op/:id" element={<RecordDetail moduleKey="op" />} />
-            <Route path="op/:id/edit" element={<OPForm />} />
+            <Route path="op/:id/edit" element={<EditorOnly><OPForm /></EditorOnly>} />
 
             <Route path="zc" element={<RecordList moduleKey="zc" />} />
-            <Route path="zc/new" element={<ZCForm />} />
+            <Route path="zc/new" element={<EditorOnly><ZCForm /></EditorOnly>} />
             <Route path="zc/:id" element={<RecordDetail moduleKey="zc" />} />
-            <Route path="zc/:id/edit" element={<ZCForm />} />
+            <Route path="zc/:id/edit" element={<EditorOnly><ZCForm /></EditorOnly>} />
+
+            <Route element={<MonitoringOnly />}>
+              <Route path="monitoring" element={<RecordList moduleKey="monitoring" />} />
+              <Route path="monitoring/new" element={<MonitoringForm />} />
+              <Route path="monitoring/:id" element={<RecordDetail moduleKey="monitoring" />} />
+              <Route path="monitoring/:id/edit" element={<MonitoringForm />} />
+            </Route>
           </Route>
 
           <Route path="settings" element={<SettingsOnly><Settings /></SettingsOnly>} />

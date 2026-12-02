@@ -16,7 +16,8 @@ const cleanName = (value) =>
     .replace(/\s+/g, ' ')
 const validNumber = (value) => /^[A-Za-z0-9](?:[A-Za-z0-9 ._/-]*[A-Za-z0-9])?$/.test(cleanNumber(value))
 const lower = (value) => cleanName(value).toLowerCase()
-const labelFor = (barangay) => `Brgy. ${barangay.number} \u2013 ${barangay.name}`
+const labelFor = (barangay) =>
+  barangay?.number ? `Brgy. ${barangay.number} \u2013 ${barangay.name}` : `Brgy. ${barangay?.name ?? ''}`
 
 const sortBarangays = (list) =>
   [...list].sort((left, right) => {
@@ -83,7 +84,7 @@ function ManageBarangaysModal({ open, onClose, barangays, currentId, onSaved }) 
 
   const start = (barangay) => {
     setEditingId(barangay.id)
-    setDraft({ number: barangay.number, name: barangay.name })
+    setDraft({ number: barangay.number || '', name: barangay.name })
     setError('')
     setNotice('')
   }
@@ -96,7 +97,7 @@ function ManageBarangaysModal({ open, onClose, barangays, currentId, onSaved }) 
       const result = await api.put(`/barangays/${editingId}`, draft)
       const updated = result.barangay
       onSaved?.(updated)
-      setNotice(`Brgy. ${updated.number} \u2013 ${updated.name} saved.`)
+      setNotice(`${labelFor(updated)} saved.`)
       setEditingId(null)
     } catch (requestError) {
       setError(requestError.message)
@@ -108,7 +109,7 @@ function ManageBarangaysModal({ open, onClose, barangays, currentId, onSaved }) 
   return (
     <Modal
       open={open}
-      onClose={busy ? () => {} : onClose}
+      onClose={busy ? () => { } : onClose}
       width="max-w-xl"
       title="Manage barangays"
       description="Fix a typo or rename a barangay. Saved records keep their link and show the updated name."
@@ -123,7 +124,8 @@ function ManageBarangaysModal({ open, onClose, barangays, currentId, onSaved }) 
         {notice ? <Alert tone="success">{notice}</Alert> : null}
         {barangays.length === 0 ? (
           <p className="text-[13.5px] text-[var(--ink-3)]">
-            No barangays yet. Enter a number and name in the form; the new pair is added when you finish typing.
+            No barangays yet. Enter a name in the form; the number is optional and the place is added when you
+            finish typing.
           </p>
         ) : (
           <div className="max-h-[55vh] space-y-2 overflow-y-auto pr-1">
@@ -247,7 +249,7 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
   const notifyDirty = (dirty) => onDirtyChange?.(dirty)
 
   const choose = (barangay) => {
-    setNumber(barangay.number)
+    setNumber(barangay.number || '')
     setName(barangay.name)
     setSuggest('')
     setConflict(null)
@@ -272,30 +274,26 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
 
   const findMatches = (nextNumber, nextName) => {
     const list = barangaysRef.current
-    const byNumber = nextNumber
-      ? list.find((item) => cleanNumber(item.number) === cleanNumber(nextNumber))
+    const key = cleanNumber(nextNumber)
+    const nameKey = lower(nextName)
+    // Numbers and names can repeat across distinct pairs (e.g. 51-A Nalbo, 51-B Nalbo, 51-A Nangalisan).
+    const byNumber = key ? list.filter((item) => cleanNumber(item.number) === key) : []
+    const byName = nameKey ? list.filter((item) => lower(item.name) === nameKey) : []
+    const exact = nameKey
+      ? list.find((item) => {
+        if (lower(item.name) !== nameKey) return false
+        if (!key) return byName.length === 1 || !cleanNumber(item.number)
+        return cleanNumber(item.number) === key
+      }) || null
       : null
-    const byName = nextName ? list.find((item) => lower(item.name) === lower(nextName)) : null
-    return { byNumber, byName }
+    return { byNumber, byName, exact }
   }
 
   const createOrUse = async (nextNumber, nextName) => {
-    const { byNumber, byName } = findMatches(nextNumber, nextName)
-    if (byNumber) {
-      if (lower(byNumber.name) === lower(nextName)) {
-        choose(byNumber)
-        return { ok: true, id: String(byNumber.id) }
-      }
-      setConflict({ existing: byNumber, match: 'number' })
-      setLocalError('')
-      notifyDirty(true)
-      return { ok: false, message: `Brgy. ${byNumber.number} is already ${byNumber.name}.` }
-    }
-    if (byName) {
-      setConflict({ existing: byName, match: 'name' })
-      setLocalError('')
-      notifyDirty(true)
-      return { ok: false, message: `Brgy. ${byName.name} is already number ${byName.number}.` }
+    const { exact } = findMatches(nextNumber, nextName)
+    if (exact) {
+      choose(exact)
+      return { ok: true, id: String(exact.id) }
     }
 
     setBusy(true)
@@ -335,17 +333,17 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
       // Keep an existing location if the lookup list has not loaded yet.
       return { ok: true, id: valueRef.current || '' }
     }
-    if (!nextNumber || !nextName) {
+    if (!nextName) {
       if (!quiet) {
-        setLocalError('Enter both the barangay number and name.')
+        setLocalError('Enter the barangay name. The number is optional.')
         notifyDirty(true)
       }
-      return { ok: false, message: 'Enter both the barangay number and name.' }
+      return { ok: false, message: 'Enter the barangay name.' }
     }
-    if (!validNumber(nextNumber)) {
-      setLocalError('Enter a barangay number or code, such as 51, 51-A or 51B.')
+    if (nextNumber && !validNumber(nextNumber)) {
+      setLocalError('Enter a barangay number or code, such as 51, 51-A or 51B, or leave it blank.')
       notifyDirty(true)
-      return { ok: false, message: 'Enter a barangay number or code, such as 51, 51-A or 51B.' }
+      return { ok: false, message: 'Enter a barangay number or code, such as 51, 51-A or 51B, or leave it blank.' }
     }
     if (nextName.length < 2 || nextName.length > 80) {
       setLocalError('Enter a barangay name of 2–80 characters.')
@@ -353,20 +351,14 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
       return { ok: false, message: 'Enter a barangay name of 2–80 characters.' }
     }
 
-    const { byNumber, byName } = findMatches(nextNumber, nextName)
-    if (byNumber && lower(byNumber.name) === lower(nextName)) {
-      choose(byNumber)
-      return { ok: true, id: String(byNumber.id) }
-    }
-    if (byNumber || byName) {
-      return createOrUse(nextNumber, nextName)
+    const { exact } = findMatches(nextNumber, nextName)
+    if (exact) {
+      choose(exact)
+      return { ok: true, id: String(exact.id) }
     }
 
     // Ask before adding. The suggestion catches a misspelled existing name.
-    const suggestion = findSimilar(
-      nextName,
-      barangaysRef.current.filter((item) => cleanNumber(item.number) !== cleanNumber(nextNumber)),
-    )
+    const suggestion = findSimilar(nextName, barangaysRef.current)
     setPending({ number: nextNumber, name: nextName, suggestion })
     setSuggest('')
     setConflict(null)
@@ -402,9 +394,9 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
     const query = cleanNumber(number)
     const list = query
       ? barangays.filter(
-          (item) =>
-            String(item.number).startsWith(query) || lower(item.name).includes(lower(query)),
-        )
+        (item) =>
+          String(item.number).startsWith(query) || lower(item.name).includes(lower(query)),
+      )
       : barangays
     return list.slice(0, 8)
   }, [barangays, number])
@@ -415,12 +407,11 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
     return list.slice(0, 8)
   }, [barangays, name])
 
-  const { byNumber, byName } = findMatches(number, name)
+  const { exact } = findMatches(number, name)
   const newPair =
-    validNumber(number) &&
     cleanName(name).length >= 2 &&
-    !byNumber &&
-    !byName &&
+    (!cleanNumber(number) || validNumber(number)) &&
+    !exact &&
     !conflict &&
     !busy
   const message = localError || error
@@ -432,11 +423,6 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
     setPending(null)
     setLocalError('')
     setJustCreated(false)
-    const match = barangaysRef.current.find((item) => cleanNumber(item.number) === cleanNumber(next))
-    if (match) {
-      choose(match)
-      return
-    }
     notifyDirty(true)
   }
 
@@ -447,10 +433,15 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
     setPending(null)
     setLocalError('')
     setJustCreated(false)
-    const match = barangaysRef.current.find((item) => lower(item.name) === lower(next))
-    if (match && (!cleanNumber(number) || cleanNumber(match.number) === cleanNumber(number))) {
-      choose(match)
-      return
+    const key = cleanNumber(number)
+    if (key) {
+      const match = barangaysRef.current.find(
+        (item) => lower(item.name) === lower(next) && cleanNumber(item.number) === key,
+      )
+      if (match) {
+        choose(match)
+        return
+      }
     }
     notifyDirty(true)
   }
@@ -475,7 +466,7 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
       <div ref={fieldsRef} onBlur={onFieldsBlur} className="grid gap-3 sm:grid-cols-[100px_minmax(0,1fr)]">
         <div className="relative">
           <label className="label" htmlFor={`${idPrefix}_number`}>
-            Brgy. No.
+            Brgy. No. <span className="font-normal text-[var(--ink-3)]"></span>
           </label>
           <Input
             id={`${idPrefix}_number`}
@@ -539,7 +530,7 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
             <Alert
               tone="warn"
               className="py-2"
-              title={`Add “Brgy. ${pending.number} – ${pending.name}” as a new barangay?`}
+              title={`Add “${labelFor(pending)}” as a new barangay?`}
               action={
                 <div className="flex flex-wrap gap-1.5">
                   <Button size="sm" variant="primary" onClick={confirmPending} loading={busy}>
@@ -577,7 +568,7 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
                 </Button>
               }
             >
-              Brgy. {conflict.existing.number} is already <strong>{conflict.existing.name}</strong>. Use that?
+              <strong>{labelFor(conflict.existing)}</strong> is already on file. Use that?
             </Alert>
           ) : message ? (
             <p className="field-error">{message}</p>
@@ -590,7 +581,9 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
               Saved as “{labelFor(selected)}”
             </p>
           ) : (
-            <p className="hint">Type a number and name, then confirm it before it is added.</p>
+            <p className="hint">
+              Type a barangay name, then confirm it before it is added. The number is optional and can be shared.
+            </p>
           )}
         </div>
         <button
@@ -619,7 +612,7 @@ export const BarangayPicker = forwardRef(function BarangayPicker(
           )
           onLookupsChange?.(next)
           if (String(value) === String(updated.id)) {
-            setNumber(updated.number)
+            setNumber(updated.number || '')
             setName(updated.name)
             setConflict(null)
             setLocalError('')

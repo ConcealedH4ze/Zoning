@@ -24,6 +24,7 @@ export default function PaymentRows({ payments, onChange, warnings = [] }) {
             <label className="block">
               <span className="mb-1 block text-[11.5px] font-medium text-[var(--ink-3)]">OR No.</span>
               <Input
+                id={index === 0 ? 'or_no' : undefined}
                 value={row.or_no || ''}
                 onChange={(event) => update(index, 'or_no', event.target.value)}
                 placeholder="Official receipt no."

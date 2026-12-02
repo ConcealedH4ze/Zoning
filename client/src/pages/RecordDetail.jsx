@@ -1,31 +1,44 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   AlertTriangle,
   ArrowLeft,
   ChevronDown,
   ChevronRight,
-  Copy,
+  ClipboardCheck,
   FileSpreadsheet,
+  History,
+  Link2,
+  MoreHorizontal,
   Pencil,
   Printer,
   ShieldCheck,
   Trash2,
 } from 'lucide-react'
-import { api } from '../lib/api.js'
+import { api, downloadFile, saveBlob } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
 import { useToast } from '../lib/toast.jsx'
 import { MODULES } from '../modules.js'
-import { formatDate, formatDateTime, formatMoney, formatNumber } from '../lib/format.js'
+import { formatDate, formatDateTime, formatMoney, formatNumber, humanFieldLabel, todayISO } from '../lib/format.js'
+import {
+  FOLLOW_UP_STATUSES,
+  FOLLOW_UP_STATUS_LABELS,
+  MONITORING_CONDITION_RESULT_LABELS,
+  normalizeMonitoringConditions,
+  summarizeMonitoringConditions,
+} from '../../../shared/monitoringConditions.js'
 import {
   Alert,
   Badge,
   Button,
   DetailRow,
   EmptyState,
+  Input,
   PageHeader,
   SectionCard,
+  Select,
   SkeletonBlock,
+  Spinner,
   StatusBadge,
   Textarea,
   ZaReadOnly,
@@ -33,9 +46,379 @@ import {
 import { ConfirmDialog, Modal } from '../components/Modal.jsx'
 import QrPanel from '../components/QrPanel.jsx'
 import CertificatePrintDialog from '../components/CertificatePrintDialog.jsx'
+import ConsistencyPanel from '../components/ConsistencyPanel.jsx'
 import LCForm from './LCForm.jsx'
 import OPForm from './OPForm.jsx'
 import ZCForm from './ZCForm.jsx'
+import MonitoringForm from './MonitoringForm.jsx'
+
+const FIELD_LABELS = {
+  doc_date: 'Date',
+  doc_no: 'Document number',
+  owner_name: 'Name of owner',
+  applicant_address: 'Applicant address / telephone',
+  corporation_name: 'Name of corporation',
+  corporation_address: 'Corporation address / telephone',
+  right_over_land: 'Right over land',
+  barangay_id: 'Barangay',
+  classification_id: 'Zoning classification',
+  land_area: 'Total land area',
+  lot_no: 'Lot number',
+  oct_tct_td_no: 'OCT / TCT / TD number',
+  building_coverage: 'Building coverage',
+  total_building_area: 'Total building area',
+  gross_area: 'Gross Floor Area (GFA)',
+  project_type: 'Type of project',
+  decision: 'Decision',
+  special_conditions: 'Special conditions',
+  or_no: 'OR number',
+  or_date: 'OR date',
+  amount_paid: 'Amount paid',
+  remarks: 'ZA remarks',
+  inspection_remarks: 'Inspection remarks',
+  date_issued: 'Date issued',
+  registered_owner: 'Registered owner',
+  total_area: 'Total area',
+  area_to_classify: 'Area to be classified',
+  existing_classification_id: 'Existing classification',
+  tax_declaration_classification: 'Tax declaration classification',
+  tax_declaration_classifications: 'Tax declaration classifications',
+  tax_declarations: 'Tax declarations',
+  lc_id: 'Linked Locational Clearance',
+  lc_no: 'Locational Clearance number',
+  lc_approval_date: 'LC approval date',
+  lc_project_type: 'LC project type',
+  lc_special_conditions: 'LC special conditions',
+  za_comment: 'ZA comment',
+  business_name: 'Business name',
+  business_owner: 'Business owner',
+  inspection_date: 'Inspection date',
+  follow_up_status: 'Follow-up status',
+  follow_up_date: 'Follow-up date',
+  source_module: 'Linked record type',
+  source_record_id: 'Linked record',
+  source_doc_no: 'Linked record number',
+  payments: 'Payment receipts',
+  areas: 'Area breakdown',
+  building_floors: 'Building area per floor',
+  conditions_json: 'Conditions checklist',
+  approval: 'Approval',
+  status: 'Status',
+}
+
+function humanField(field) {
+  if (!field) return 'record'
+  return FIELD_LABELS[field] || humanFieldLabel(field).toLowerCase()
+}
+
+// Activity rows keep whatever the database held, which for repeatable rows is
+// JSON and for links is a numeric id. The panel shows plain sentences instead.
+const isIdField = (field) => /(^|_)id$/.test(String(field || ''))
+
+function parsedValue(raw) {
+  const text = String(raw ?? '').trim()
+  if (!text.startsWith('[') && !text.startsWith('{')) return undefined
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+
+function floorsPhrase(rows) {
+  return rows
+    .filter((row) => row && String(row.floor_level || '').trim())
+    .map((row) => {
+      const area = Number(row.area)
+      const level = String(row.floor_level).trim()
+      return Number.isFinite(area) ? `${level} ${formatNumber(area)} sq. m.` : level
+    })
+    .join(', ')
+}
+
+function paymentsPhrase(rows) {
+  return rows
+    .map((row) => {
+      const parts = []
+      if (row?.or_no) parts.push(`OR ${String(row.or_no).trim()}`)
+      if (row?.or_date) parts.push(formatDate(row.or_date))
+      if (row?.amount !== '' && row?.amount !== null && row?.amount !== undefined) {
+        parts.push(formatMoney(row.amount))
+      }
+      return parts.join(' · ')
+    })
+    .filter(Boolean)
+    .join(', ')
+}
+
+function conditionsPhrase(value) {
+  const lists = ['standard', 'additional'].map((key) => (Array.isArray(value?.[key]) ? value[key] : []))
+  const custom = Array.isArray(value?.custom) ? value.custom.length : 0
+  const total = lists.reduce((sum, list) => sum + list.length, 0) + custom
+  if (!total) return ''
+  const ticked = lists.reduce((sum, list) => sum + list.filter(Boolean).length, 0) + custom
+  return `${ticked} of ${total} conditions ticked`
+}
+
+function plainActivityValue(field, raw) {
+  const text = raw === null || raw === undefined ? '' : String(raw).trim()
+  if (!text) return ''
+  if (isIdField(field)) return ''
+  if (field === 'follow_up_status') return FOLLOW_UP_STATUS_LABELS[text] || text
+  if (field === 'areas') return text.replace(/(^|;\s*)\d+:\s*/g, '$1').trim()
+  const parsed = parsedValue(text)
+  if (Array.isArray(parsed)) {
+    if (field === 'building_floors') return floorsPhrase(parsed)
+    if (field === 'payments') return paymentsPhrase(parsed)
+    if (field === 'conditions_json') {
+      const summary = summarizeMonitoringConditions(parsed)
+      if (!summary.total) return 'No conditions'
+      return `${summary.met} met, ${summary.not_met} not met, ${summary.na} N/A`
+    }
+    return ''
+  }
+  if (parsed && typeof parsed === 'object') {
+    if (field === 'conditions_json') return conditionsPhrase(parsed)
+    return ''
+  }
+  return text
+}
+
+function formatActivityDetail(entry) {
+  // Receipt rows are audited as their count, not as a value the user typed.
+  if (entry.field === 'payments' && /^\d+$/.test(String(entry.new_value ?? '').trim())) {
+    const count = Number(entry.new_value)
+    return count === 1 ? 'Saved 1 receipt row.' : `Saved ${count} receipt rows.`
+  }
+  const oldVal = plainActivityValue(entry.field, entry.old_value)
+  const newVal = plainActivityValue(entry.field, entry.new_value)
+  if (!oldVal && !newVal) return ''
+  if (oldVal && newVal) return `Changed from “${oldVal}” to “${newVal}”.`
+  if (newVal) return `Set to “${newVal}”.`
+  return `Cleared the previous value (“${oldVal}”).`
+}
+
+function RecordActionsMenu({
+  moduleKey,
+  record,
+  canExport,
+  canMonitor,
+  canDelete,
+  showHistory,
+  onDelete,
+}) {
+  const [open, setOpen] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const wrapper = useRef(null)
+  const toast = useToast()
+
+  useEffect(() => {
+    if (!open) return undefined
+    const onPointer = (event) => {
+      if (!wrapper.current?.contains(event.target)) setOpen(false)
+    }
+    const onKey = (event) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('mousedown', onPointer)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onPointer)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  const hasAny = canExport || canMonitor || showHistory || canDelete
+  if (!hasAny) return null
+
+  const handleExport = async () => {
+    if (exporting) return
+    setExporting(true)
+    try {
+      const { blob, filename } = await downloadFile(`/${moduleKey}/${record.id}/export?format=xlsx`)
+      saveBlob(blob, filename)
+      toast(`Exported ${filename}.`)
+      setOpen(false)
+    } catch (error) {
+      toast(error.message || 'The export failed.', 'error')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  return (
+    <div className="relative" ref={wrapper}>
+      <button
+        type="button"
+        className="btn btn-secondary"
+        onClick={() => setOpen((value) => !value)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+      >
+        {exporting ? <Spinner /> : <MoreHorizontal size={15} />}
+        Actions
+        <ChevronDown size={13} className="text-[var(--ink-3)]" />
+      </button>
+      {open ? (
+        <div
+          className="absolute right-0 z-30 mt-1 w-56 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] py-1 shadow-[var(--shadow-md)]"
+          role="menu"
+        >
+          {canExport ? (
+            <button
+              type="button"
+              className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left text-[13.5px] hover:bg-[var(--surface-2)]"
+              onClick={handleExport}
+              disabled={exporting}
+              role="menuitem"
+            >
+              <span className="flex items-center gap-2">
+                <FileSpreadsheet size={14} className="text-[var(--ink-2)]" />
+                Export to Excel
+              </span>
+              <span className="text-[11.5px] text-[var(--ink-3)]">.xlsx</span>
+            </button>
+          ) : null}
+          {canMonitor ? (
+            <Link
+              to={`/monitoring/new?source=${moduleKey}&id=${record.id}`}
+              onClick={() => setOpen(false)}
+              className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-[13.5px] hover:bg-[var(--surface-2)]"
+              role="menuitem"
+            >
+              <ClipboardCheck size={14} className="text-[var(--ink-2)]" />
+              Monitor this record
+            </Link>
+          ) : null}
+          {showHistory ? (
+            <Link
+              to={`/timeline?barangay_id=${encodeURIComponent(record.barangay_id || '')}&lot_no=${encodeURIComponent(record.lot_no || '')}`}
+              onClick={() => setOpen(false)}
+              className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-[13.5px] hover:bg-[var(--surface-2)]"
+              role="menuitem"
+            >
+              <History size={14} className="text-[var(--ink-2)]" />
+              Property history
+            </Link>
+          ) : null}
+          {canDelete ? (
+            <>
+              {canExport || canMonitor || showHistory ? <div className="my-1 border-t border-[var(--border)]" /> : null}
+              <button
+                type="button"
+                className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-[13.5px] text-[var(--danger)] hover:bg-[var(--surface-2)]"
+                onClick={() => {
+                  setOpen(false)
+                  onDelete()
+                }}
+                role="menuitem"
+              >
+                <Trash2 size={14} />
+                Delete record
+              </button>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function FollowUpBlock({ record, canEdit, onSave, saving }) {
+  const [status, setStatus] = useState(record.follow_up_status || '')
+  const [date, setDate] = useState(record.follow_up_date || '')
+
+  useEffect(() => {
+    setStatus(record.follow_up_status || '')
+    setDate(record.follow_up_date || '')
+  }, [record.follow_up_status, record.follow_up_date])
+
+  const isOverdue =
+    record.follow_up_status === 'for_follow_up' && record.follow_up_date && record.follow_up_date < todayISO()
+  const changed = status !== (record.follow_up_status || '') || date !== (record.follow_up_date || '')
+  const statusTone = isOverdue
+    ? 'denied'
+    : record.follow_up_status === 'for_follow_up'
+      ? 'warn'
+      : record.follow_up_status === 'resolved'
+        ? 'granted'
+        : 'neutral'
+
+  return (
+    <div className="space-y-3">
+      <DetailRow label="Follow-up Status">
+        {record.follow_up_status ? (
+          <span className="inline-flex flex-wrap items-center gap-1.5">
+            <Badge tone={statusTone}>
+              {FOLLOW_UP_STATUS_LABELS[record.follow_up_status] || record.follow_up_status}
+            </Badge>
+            {isOverdue ? <Badge tone="denied">Overdue</Badge> : null}
+          </span>
+        ) : (
+          '—'
+        )}
+      </DetailRow>
+      <DetailRow label={record.follow_up_status === 'resolved' ? 'Date Resolved' : 'Follow-up Date'}>
+        {record.follow_up_date ? (
+          <span className={isOverdue ? 'font-medium text-[var(--danger)]' : undefined}>
+            {formatDate(record.follow_up_date)}
+          </span>
+        ) : (
+          '—'
+        )}
+      </DetailRow>
+      {canEdit ? (
+        <div className="mt-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-3)]" htmlFor="detail_follow_up_status">
+                Update status
+              </label>
+              <Select
+                id="detail_follow_up_status"
+                value={status}
+                onChange={(event) => {
+                  const next = event.target.value
+                  setStatus(next)
+                  if (next === 'resolved' && !date) setDate(todayISO())
+                }}
+              >
+                <option value="">Not set</option>
+                {FOLLOW_UP_STATUSES.map((key) => (
+                  <option key={key} value={key}>
+                    {FOLLOW_UP_STATUS_LABELS[key]}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-3)]" htmlFor="detail_follow_up_date">
+                {status === 'resolved' ? 'Date resolved' : 'Follow-up date'}
+              </label>
+              <Input
+                id="detail_follow_up_date"
+                type="date"
+                value={date}
+                onChange={(event) => setDate(event.target.value)}
+              />
+            </div>
+          </div>
+          <div className="mt-2.5 flex justify-end">
+            <Button
+              size="sm"
+              variant="primary"
+              loading={saving}
+              disabled={!changed}
+              onClick={() => onSave(status || null, date || null)}
+            >
+              Save follow-up
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+}
 
 function ZaBlock({ value, canEdit, label, onSave, saving }) {
   const [draft, setDraft] = useState(value || '')
@@ -76,6 +459,52 @@ function ZaBlock({ value, canEdit, label, onSave, saving }) {
 function TextValue({ children }) {
   if (!children) return '—'
   return <span className="whitespace-pre-wrap">{children}</span>
+}
+
+/** Receipt rows when the record has them, otherwise the legacy single OR fields. */
+function PaymentSummary({ record, legacyDate = true }) {
+  const payments = Array.isArray(record.payments)
+    ? record.payments.filter((row) => row.or_no || row.or_date || row.amount)
+    : []
+  if (!payments.length) {
+    return (
+      <>
+        <DetailRow label="OR No.">{record.or_no || '—'}</DetailRow>
+        {legacyDate ? <DetailRow label="OR Date">{formatDate(record.or_date)}</DetailRow> : null}
+        <DetailRow label="Amount Paid">
+          <span className="tabular-nums font-medium">{formatMoney(record.amount_paid)}</span>
+        </DetailRow>
+      </>
+    )
+  }
+  const total = payments.reduce((sum, row) => sum + (Number(row.amount) || 0), 0)
+  return (
+    <>
+      <div className="overflow-x-auto">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>OR No.</th>
+              <th>OR Date</th>
+              <th className="text-right">Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            {payments.map((row, index) => (
+              <tr key={`${row.or_no || 'or'}-${index}`}>
+                <td>{row.or_no || '—'}</td>
+                <td>{row.or_date ? formatDate(row.or_date) : '—'}</td>
+                <td className="text-right tabular-nums">{formatMoney(row.amount)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <DetailRow label="Amount Paid">
+        <span className="tabular-nums font-medium">{formatMoney(record.amount_paid ?? total)}</span>
+      </DetailRow>
+    </>
+  )
 }
 
 function ImportSourceSection({ importSource }) {
@@ -136,7 +565,8 @@ function ImportSourceSection({ importSource }) {
               <ul className="list-disc pl-5 space-y-1 text-[12px]">
                 {unreadable.map((u, i) => (
                   <li key={i}>
-                    <strong>{u.field}</strong>: was <code className="font-mono bg-black/10 dark:bg-white/10 px-1 rounded">"{u.original}"</code>
+                    <strong>{u.label || humanFieldLabel(u.field)}</strong>: was{' '}
+                    <code className="font-mono bg-black/10 dark:bg-white/10 px-1 rounded">"{u.original}"</code>
                     {u.reason ? ` — ${u.reason}` : ''}
                   </li>
                 ))}
@@ -162,7 +592,7 @@ function ImportSourceSection({ importSource }) {
                   <tbody>
                     {allModified.map((m, i) => (
                       <tr key={i} className="border-t border-[var(--border)]">
-                        <td className="p-2 font-medium">{m.field}</td>
+                        <td className="p-2 font-medium">{m.label || humanFieldLabel(m.field)}</td>
                         <td className="p-2 font-mono text-[11.5px] text-[var(--ink-2)]">{m.original}</td>
                         <td className="p-2 font-medium text-[var(--ink)]">{String(m.stored ?? '—')}</td>
                         <td className="p-2 text-[11.5px] text-[var(--ink-3)]">{m.rule || 'Cleaned format'}</td>
@@ -219,6 +649,11 @@ export default function RecordDetail({ moduleKey }) {
   const [zaSavingField, setZaSavingField] = useState('')
   const canEditZa = Boolean(permissions?.canEditZaFields)
   const canViewZa = Boolean(permissions?.canViewZaFields)
+  // Monitoring observes and reports on LC/OP/ZC; its own inspections stay editable.
+  const canEditRecord =
+    moduleKey === 'monitoring'
+      ? Boolean(permissions?.canViewMonitoring)
+      : Boolean(permissions?.canEditRecords)
 
   useEffect(() => {
     let alive = true
@@ -315,14 +750,16 @@ export default function RecordDetail({ moduleKey }) {
   const isLc = moduleKey === 'lc'
   const isOp = moduleKey === 'op'
   const isZc = moduleKey === 'zc'
+  const isMonitoring = moduleKey === 'monitoring'
   const isDraft = record.status === 'draft'
-  const status = isLc ? record.decision : 'Issued'
-  const approvalLabel = isLc ? 'Clearance' : isOp ? 'Permit' : 'Certificate'
+  const status = isLc || isMonitoring ? record.decision : 'Issued'
+  const approvalLabel = isLc ? 'Clearance' : isOp ? 'Permit' : isZc ? 'Certificate' : 'Inspection'
   const approvalNoun = approvalLabel.toLowerCase()
-  const owner = isZc ? record.registered_owner : record.owner_name
-  const date = isLc ? record.doc_date : record.date_issued
+  const owner = isZc ? record.registered_owner : isMonitoring ? record.business_owner : record.owner_name
+  const date = isLc ? record.doc_date : isMonitoring ? record.inspection_date : record.date_issued
+  const displayName = isMonitoring ? record.business_name : record.doc_no
   const missing = (record.missing_fields || []).map((field) => config.missingFieldLabels?.[field] || field)
-  const canDelete = canEditZa || (isDraft && Number(record.created_by) === Number(user?.id))
+  const canDelete = canEditZa || (canEditRecord && isDraft && Number(record.created_by) === Number(user?.id))
   const activity = data.activity || []
   const saveZaField = async (field, value, savingKey = field) => {
     setZaSavingField(savingKey)
@@ -342,6 +779,30 @@ export default function RecordDetail({ moduleKey }) {
       setZaSavingField('')
     }
   }
+  const saveFollowUp = async (nextStatus, nextDate) => {
+    setZaSavingField('follow-up')
+    try {
+      const result = await api.patch(`/monitoring/${record.id}/merge`, {
+        version: record.version,
+        changes: {
+          follow_up_status: { from: record.follow_up_status ?? null, to: nextStatus },
+          follow_up_date: { from: record.follow_up_date ?? null, to: nextDate },
+        },
+      })
+      setData((current) => ({ ...current, record: result.record }))
+      setRefreshKey((current) => current + 1)
+      toast('Follow-up updated.')
+      return true
+    } catch (requestError) {
+      toast(requestError.message, 'error')
+      return false
+    } finally {
+      setZaSavingField('')
+    }
+  }
+  const monitoringConditions = isMonitoring ? normalizeMonitoringConditions(record.conditions_json) : []
+  const monitoringConditionsSummary = isMonitoring ? summarizeMonitoringConditions(monitoringConditions) : null
+
   const approveCurrentRecord = async () => {
     setZaSavingField('record-approval')
     try {
@@ -371,17 +832,26 @@ export default function RecordDetail({ moduleKey }) {
           <div className="min-w-0">
             <p className="text-[11.5px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-3)]">{config.label}</p>
             <div className="mt-1 flex flex-wrap items-center gap-2">
-              <h1 className="break-words text-[24px] font-semibold leading-tight tracking-[-0.02em] text-[var(--ink)] md:text-[27px]">
-                {record.doc_no || 'Untitled draft'}
+              <h1
+                className={`break-words text-[24px] font-semibold leading-tight tracking-[-0.02em] md:text-[27px] ${
+                  isLc && record.op_count > 0 ? 'text-[var(--danger)]' : 'text-[var(--ink)]'
+                }`}
+              >
+                {displayName || 'Untitled draft'}
               </h1>
               <StatusBadge
                 status={record.status}
-                label={isDraft ? 'Not finished yet' : canViewZa ? 'Complete' : 'Sent to ZA'}
+                label={isDraft ? 'Not finished yet' : canViewZa || isMonitoring ? 'Complete' : 'Sent to ZA'}
               />
-              {!isDraft && isLc && canViewZa ? <StatusBadge status={status} /> : null}
-              {!isDraft && record.approved_at ? <Badge tone="granted">{approvalLabel} approved</Badge> : null}
-              {!isDraft && !isLc ? <Badge tone="granted">Issued</Badge> : null}
+              {!isDraft && (isLc ? canViewZa : isMonitoring) ? <StatusBadge status={status} /> : null}
+              {!isDraft && !isMonitoring && record.approved_at ? <Badge tone="granted">{approvalLabel} approved</Badge> : null}
+              {!isDraft && !isLc && !isMonitoring ? <Badge tone="granted">Issued</Badge> : null}
               {isOp && record.manual_override ? <Badge tone="warn">Manual LC</Badge> : null}
+              {isLc && record.op_count > 0 ? (
+                <Badge tone="denied">
+                  Occupancy permit issued{record.op_count > 1 ? ` (${record.op_count})` : ''}
+                </Badge>
+              ) : null}
             </div>
             <p className="mt-1.5 text-[14px] text-[var(--ink-2)]">
               {owner || '—'} · {formatDate(date)}
@@ -404,35 +874,23 @@ export default function RecordDetail({ moduleKey }) {
             ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {canDelete ? (
-              <Button variant="secondary" size="icon" onClick={() => setConfirmOpen(true)} aria-label="Delete record" title="Delete record">
-                <Trash2 size={15} />
-              </Button>
+            {!isMonitoring ? (
+              <button type="button" className="btn btn-secondary" onClick={() => setPrintOpen(true)}>
+                <Printer size={14} /> Certificate
+              </button>
             ) : null}
-            <button type="button" className="btn btn-secondary" onClick={() => setPrintOpen(true)}>
-              <Printer size={14} /> Certificate
-            </button>
-            {record.barangay_id || record.lot_no ? (
-              <Link
-                to={`/timeline?barangay_id=${encodeURIComponent(record.barangay_id || '')}&lot_no=${encodeURIComponent(record.lot_no || '')}`}
-                className="btn btn-secondary"
-                title="Every clearance, certificate and permit for this lot"
-              >
-                Property history
-              </Link>
-            ) : null}
-            {!isDraft ? (
-              <Link
-                to={`/${moduleKey}/new?from=${record.id}`}
-                className="btn btn-secondary"
-                title="Start a new record with this record’s details filled in"
-              >
-                <Copy size={14} /> Copy as new
-              </Link>
-            ) : null}
-            {!(record.approved_at && !canEditZa) ? (
+            <RecordActionsMenu
+              moduleKey={moduleKey}
+              record={record}
+              canExport={Boolean(permissions?.canViewRecords)}
+              canMonitor={!isMonitoring && !isDraft && user?.role === 'monitoring'}
+              canDelete={canDelete}
+              showHistory={!isMonitoring && Boolean(record.barangay_id || record.lot_no)}
+              onDelete={() => setConfirmOpen(true)}
+            />
+            {canEditRecord && (isMonitoring || !(record.approved_at && !canEditZa)) ? (
               <button type="button" className="btn btn-primary" onClick={() => setEditOpen(true)}>
-                <Pencil size={14} /> {isDraft ? (canViewZa ? 'Continue draft' : 'Edit submission') : 'Edit'}
+                <Pencil size={14} /> {isDraft ? (canViewZa || isMonitoring ? 'Continue draft' : 'Edit submission') : 'Edit'}
               </button>
             ) : null}
           </div>
@@ -452,55 +910,123 @@ export default function RecordDetail({ moduleKey }) {
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="min-w-0 space-y-4">
-          <SectionCard
-            title={`${approvalLabel} approval`}
-            description={
-              isLc
-                ? 'Separate from the Granted/Denied decision. Approval prevents Encoder and Monitoring edits; the ZA can still make audited corrections.'
-                : `Approval prevents Encoder and Monitoring edits; the ZA can still make audited corrections.`
-            }
-          >
-            <DetailRow label="Approval status">
-              {record.approved_at ? <Badge tone="granted">Approved</Badge> : <Badge tone="warn">Not approved</Badge>}
-            </DetailRow>
-            {record.approved_at ? (
-              <>
-                <DetailRow label="Approved on">{formatDate(record.approved_at)}</DetailRow>
-                <DetailRow label="Approved by">{record.approved_by_name || '—'}</DetailRow>
-              </>
-            ) : canEditZa && !isDraft ? (
-              <div className="pt-2">
-                <Button
-                  variant="primary"
-                  loading={zaSavingField === 'record-approval'}
-                  disabled={Boolean(zaSavingField)}
-                  onClick={approveCurrentRecord}
-                >
-                  Approve {approvalNoun}
-                </Button>
-              </div>
-            ) : (
-              <p className="text-[13px] text-[var(--ink-3)]">
-                {isDraft ? `Complete this ${approvalNoun} before it can be approved.` : 'Waiting for the Zoning Administrator to approve this record.'}
-              </p>
-            )}
-          </SectionCard>
+          {!isMonitoring ? (
+            <SectionCard
+              title={`${approvalLabel} approval`}
+              description={
+                isLc
+                  ? 'Separate from the Granted/Denied decision. Approval prevents Encoder and Monitoring edits; the ZA can still make audited corrections.'
+                  : `Approval prevents Encoder and Monitoring edits; the ZA can still make audited corrections.`
+              }
+            >
+              <DetailRow label="Approval status">
+                {record.approved_at ? <Badge tone="granted">Approved</Badge> : <Badge tone="warn">Not approved</Badge>}
+              </DetailRow>
+              {record.approved_at ? (
+                <>
+                  <DetailRow label="Approved on">{formatDate(record.approved_at)}</DetailRow>
+                  <DetailRow label="Approved by">{record.approved_by_name || '—'}</DetailRow>
+                </>
+              ) : canEditZa && !isDraft ? (
+                <div className="pt-2">
+                  <Button
+                    variant="primary"
+                    loading={zaSavingField === 'record-approval'}
+                    disabled={Boolean(zaSavingField)}
+                    onClick={approveCurrentRecord}
+                  >
+                    Approve {approvalNoun}
+                  </Button>
+                </div>
+              ) : (
+                <p className="text-[13px] text-[var(--ink-3)]">
+                  {isDraft ? `Complete this ${approvalNoun} before it can be approved.` : 'Waiting for the Zoning Administrator to approve this record.'}
+                </p>
+              )}
+            </SectionCard>
+          ) : null}
           {isLc ? (
             <>
               <SectionCard title="Applicant">
                 <DetailRow label="Name of Owner">{record.owner_name}</DetailRow>
+                {record.applicant_address ? (
+                  <DetailRow label="Address / Telephone">{record.applicant_address}</DetailRow>
+                ) : null}
+                {record.corporation_name ? (
+                  <DetailRow label="Name of Corporation">{record.corporation_name}</DetailRow>
+                ) : null}
+                {record.corporation_address ? (
+                  <DetailRow label="Corporation Address / Tel.">{record.corporation_address}</DetailRow>
+                ) : null}
                 <DetailRow label="Date">{formatDate(record.doc_date)}</DetailRow>
               </SectionCard>
               <SectionCard title="Property">
                 <DetailRow label="Location of Property">{record.location || '—'}</DetailRow>
+                <DetailRow label="Right Over Land">{record.right_over_land || 'OWNED'}</DetailRow>
                 <DetailRow label="Zoning Classification">{record.classification_name || '—'}</DetailRow>
                 <DetailRow label="Total Land Area">{formatNumber(record.land_area)} sq. m.</DetailRow>
                 <DetailRow label="Lot No.">{record.lot_no || '—'}</DetailRow>
+                <DetailRow label="OCT / TCT / TD No.">{record.oct_tct_td_no || '—'}</DetailRow>
                 <DetailRow label="Bldg. Coverage">
                   {record.building_coverage === null ? '—' : `${formatNumber(record.building_coverage)} sq. m.`}
                 </DetailRow>
+                <DetailRow label="Total Building Area">
+                  {record.total_building_area === null || record.total_building_area === undefined
+                    ? '—'
+                    : `${formatNumber(record.total_building_area)} sq. m.`}
+                </DetailRow>
+                <DetailRow label="Gross Floor Area (GFA)">
+                  {record.gross_area === null || record.gross_area === undefined
+                    ? '—'
+                    : `${formatNumber(record.gross_area)} sq. m.`}
+                </DetailRow>
                 <DetailRow label="Type of Project">{record.project_type || '—'}</DetailRow>
               </SectionCard>
+              {record.building_floors?.length ? (
+                <SectionCard title="Building Area per Floor">
+                  <div className="overflow-hidden rounded-lg border border-[var(--border)]">
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th>Floor Level</th>
+                          <th className="text-right">Floor Area (sq. m.)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {record.building_floors.map((floor, index) => (
+                          <tr key={floor.id || index}>
+                            <td className="font-medium">{floor.floor_level || '—'}</td>
+                            <td className="text-right tabular-nums">{formatNumber(floor.area)}</td>
+                          </tr>
+                        ))}
+                        <tr>
+                          <td className="font-semibold">Total Building Area</td>
+                          <td className="text-right font-semibold tabular-nums">
+                            {formatNumber(record.total_building_area)}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </SectionCard>
+              ) : null}
+              {record.linked_permits?.length ? (
+                <SectionCard
+                  title="Occupancy Permit"
+                  description="Issued against this Locational Clearance"
+                >
+                  {record.linked_permits.map((permit) => (
+                    <DetailRow key={permit.id} label="Occupancy Permit No.">
+                      <Link to={`/op/${permit.id}`} className="font-medium text-[var(--accent)] hover:underline">
+                        {permit.doc_no || 'Untitled draft'}
+                      </Link>
+                      {permit.date_issued ? (
+                        <span className="text-[var(--ink-3)]"> · issued {formatDate(permit.date_issued)}</span>
+                      ) : null}
+                    </DetailRow>
+                  ))}
+                </SectionCard>
+              ) : null}
               <SectionCard title={canViewZa ? 'Decision' : 'Special conditions'}>
                 {canViewZa ? (
                   <>
@@ -512,7 +1038,7 @@ export default function RecordDetail({ moduleKey }) {
                         {record.decision_at ? formatDate(record.decision_at) : 'Not recorded'}
                       </DetailRow>
                     ) : null}
-                    {canEditZa && !isDraft ? (
+                    {canEditZa && !isDraft && !record.decision ? (
                       <div className="flex flex-wrap gap-2 pt-2">
                         <Button
                           variant="primary"
@@ -540,11 +1066,7 @@ export default function RecordDetail({ moduleKey }) {
                 </DetailRow>
               </SectionCard>
               <SectionCard title="Payment">
-                <DetailRow label="OR No.">{record.or_no || '—'}</DetailRow>
-                <DetailRow label="OR Date">{formatDate(record.or_date)}</DetailRow>
-                <DetailRow label="Amount Paid">
-                  <span className="tabular-nums font-medium">{formatMoney(record.amount_paid)}</span>
-                </DetailRow>
+                <PaymentSummary record={record} />
               </SectionCard>
               <SectionCard title="Remarks">
                 <div className="space-y-4">
@@ -600,11 +1122,7 @@ export default function RecordDetail({ moduleKey }) {
                 </DetailRow>
               </SectionCard>
               <SectionCard title="Payment">
-                <DetailRow label="OR No.">{record.or_no || '—'}</DetailRow>
-                <DetailRow label="OR Date">{formatDate(record.or_date)}</DetailRow>
-                <DetailRow label="Amount Paid">
-                  <span className="tabular-nums font-medium">{formatMoney(record.amount_paid)}</span>
-                </DetailRow>
+                <PaymentSummary record={record} />
               </SectionCard>
               {canViewZa ? (
                 <SectionCard title="ZA Comment">
@@ -626,15 +1144,62 @@ export default function RecordDetail({ moduleKey }) {
                 <DetailRow label="Zoning Certificate No.">{record.doc_no}</DetailRow>
                 <DetailRow label="Registered Owner">{record.registered_owner}</DetailRow>
                 <DetailRow label="Date Issued">{formatDate(record.date_issued)}</DetailRow>
+                <DetailRow label="Project Description">{record.project_type || '—'}</DetailRow>
+                <DetailRow label="Locational Clearance No.">{record.lc_no || '—'}</DetailRow>
+                <DetailRow label="LC Date of Issue">
+                  {record.lc_approval_date ? formatDate(record.lc_approval_date) : '—'}
+                </DetailRow>
               </SectionCard>
               <SectionCard title="Property">
                 <DetailRow label="Lot No.">{record.lot_no || '—'}</DetailRow>
                 <DetailRow label="OCT / TCT / TD No.">{record.oct_tct_td_no || '—'}</DetailRow>
                 <DetailRow label="Total Area">{formatNumber(record.total_area)} sq. m.</DetailRow>
+                <DetailRow label="Area to be Classified">
+                  {formatNumber(record.area_to_classify ?? record.total_area)} sq. m.
+                  {record.area_to_classify === null || record.area_to_classify === undefined ? (
+                    <span className="ml-1.5 text-[12px] text-[var(--ink-3)]">(same as Total Area)</span>
+                  ) : null}
+                </DetailRow>
                 <DetailRow label="Property Location">{record.location || '—'}</DetailRow>
-                <DetailRow label="Classification in Tax Declaration">{record.tax_declaration_classification || '—'}</DetailRow>
+                <DetailRow label="Classification in Tax Declaration">
+                  {record.tax_declaration_classifications?.length ? (
+                    <ul className="space-y-0.5">
+                      {record.tax_declaration_classifications.map((name, index) => (
+                        <li key={`${name}-${index}`}>{name}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    record.tax_declaration_classification || '—'
+                  )}
+                </DetailRow>
                 <DetailRow label="Existing Classification">{record.classification_name || '—'}</DetailRow>
               </SectionCard>
+              {record.tax_declarations?.length ? (
+                <SectionCard title="Tax Declarations">
+                  <div className="overflow-hidden rounded-lg border border-[var(--border)]">
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th>TD / Title No.</th>
+                          <th>Classification</th>
+                          <th className="text-right">Area (sq. m.)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {record.tax_declarations.map((td) => (
+                          <tr key={td.id || td.td_no}>
+                            <td className="font-medium">{td.td_no}</td>
+                            <td>{td.classification || '—'}</td>
+                            <td className="text-right tabular-nums">
+                              {td.area !== null && td.area !== undefined ? `${formatNumber(td.area)} sq. m.` : '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </SectionCard>
+              ) : null}
               <SectionCard title="Area per Classification">
                 {record.areas?.length ? (
                   <div className="overflow-hidden rounded-lg border border-[var(--border)]">
@@ -666,10 +1231,7 @@ export default function RecordDetail({ moduleKey }) {
                 )}
               </SectionCard>
               <SectionCard title="Payment">
-                <DetailRow label="OR No.">{record.or_no || '—'}</DetailRow>
-                <DetailRow label="Amount Paid">
-                  <span className="tabular-nums font-medium">{formatMoney(record.amount_paid)}</span>
-                </DetailRow>
+                <PaymentSummary record={record} legacyDate={false} />
               </SectionCard>
               {canViewZa ? (
                 <SectionCard title="Remarks">
@@ -685,31 +1247,110 @@ export default function RecordDetail({ moduleKey }) {
             </>
           ) : null}
 
-          <ImportSourceSection importSource={data.importSource} />
+          {isMonitoring ? (
+            <>
+              <SectionCard title="Business">
+                <DetailRow label="Business Name">{record.business_name || '—'}</DetailRow>
+                <DetailRow label="Business Owner">{record.business_owner || '—'}</DetailRow>
+              </SectionCard>
+              <SectionCard title="Property">
+                <DetailRow label="Location">{record.location || '—'}</DetailRow>
+                <DetailRow label="Lot No.">{record.lot_no || '—'}</DetailRow>
+                <DetailRow label="OCT / TCT / TD No.">{record.oct_tct_td_no || '—'}</DetailRow>
+              </SectionCard>
+              <SectionCard title="Inspection">
+                <DetailRow label="Inspection Date">{formatDate(record.inspection_date)}</DetailRow>
+                <DetailRow label="Inspector">{record.inspector_name || '—'}</DetailRow>
+                <DetailRow label="Decision">
+                  <StatusBadge status={record.decision} />
+                </DetailRow>
+                <DetailRow label="Remarks">
+                  <TextValue>{record.remarks}</TextValue>
+                </DetailRow>
+              </SectionCard>
+              <SectionCard title="Follow-up" description="Operational follow-up status and due date">
+                <FollowUpBlock
+                  record={record}
+                  canEdit
+                  onSave={saveFollowUp}
+                  saving={zaSavingField === 'follow-up'}
+                />
+              </SectionCard>
+              {record.source_module ? (
+                <SectionCard title="Monitored record" description="Optional link to the clearance, certificate or permit checked">
+                  {record.source_missing ? (
+                    <p className="text-[13px] text-[var(--ink-3)]">
+                      Monitored record no longer available ({record.source_label || record.source_module.toUpperCase()}).
+                    </p>
+                  ) : (
+                    <>
+                      <DetailRow label="Record">
+                        <Link
+                          to={`/${record.source_module}/${record.source_record_id}`}
+                          className="inline-flex items-center gap-1.5 font-medium text-[var(--accent)] hover:underline"
+                        >
+                          <Link2 size={13} /> {record.source_label || `${record.source_module.toUpperCase()} #${record.source_record_id}`}
+                        </Link>
+                      </DetailRow>
+                      {record.source_owner ? <DetailRow label="Owner">{record.source_owner}</DetailRow> : null}
+                      {record.source_date ? <DetailRow label="Date">{formatDate(record.source_date)}</DetailRow> : null}
+                      {record.source_decision ? (
+                        <DetailRow label="Decision">
+                          <StatusBadge status={record.source_decision} />
+                        </DetailRow>
+                      ) : null}
+                    </>
+                  )}
+                </SectionCard>
+              ) : null}
+              {monitoringConditions.length > 0 ? (
+                <SectionCard
+                  title="Conditions checklist"
+                  description={`${monitoringConditionsSummary.met} met, ${monitoringConditionsSummary.not_met} not met${monitoringConditionsSummary.na ? `, ${monitoringConditionsSummary.na} N/A` : ''}`}
+                >
+                  <ul className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)]">
+                    {monitoringConditions.map((item, index) => (
+                      <li key={index} className="flex items-start justify-between gap-3 px-3 py-2 text-[13px]">
+                        <span className="text-[var(--ink)]">{item.text}</span>
+                        <Badge
+                          tone={item.result === 'met' ? 'granted' : item.result === 'not_met' ? 'denied' : 'neutral'}
+                          className="shrink-0"
+                        >
+                          {MONITORING_CONDITION_RESULT_LABELS[item.result] || item.result}
+                        </Badge>
+                      </li>
+                    ))}
+                  </ul>
+                </SectionCard>
+              ) : null}
+            </>
+          ) : null}
+
+          {!isMonitoring ? <ImportSourceSection importSource={data.importSource} /> : null}
         </div>
 
         <aside className="space-y-4">
           {data.qr ? (
             <QrPanel
               qr={data.qr}
-              docNo={record.doc_no}
+              docNo={displayName}
               moduleKey={moduleKey}
               recordId={record.id}
               draft={isDraft}
               canRevoke={Boolean(permissions?.canRevokeQr)}
+              canPrintLabel={!isMonitoring}
               onChanged={() => setRefreshKey((value) => value + 1)}
             />
           ) : null}
 
           <SectionCard title="Record details">
             <DetailRow label="Status">
-              {isDraft ? 'Not finished yet' : canViewZa ? 'Complete' : 'Sent to ZA'}
+              {isDraft ? 'Not finished yet' : canViewZa || isMonitoring ? 'Complete' : 'Sent to ZA'}
             </DetailRow>
             <DetailRow label="Encoded by">{record.created_by_name || '—'}</DetailRow>
             <DetailRow label="Date encoded">{formatDateTime(record.created_at)}</DetailRow>
             <DetailRow label="Last edited by">{record.updated_by_name || '—'}</DetailRow>
             <DetailRow label="Last updated">{formatDateTime(record.updated_at)}</DetailRow>
-            <DetailRow label="Version">v{record.version}</DetailRow>
           </SectionCard>
 
           <SectionCard title="Activity" description="Created, edited and completed">
@@ -746,13 +1387,12 @@ export default function RecordDetail({ moduleKey }) {
                                   : entry.action === 'delete'
                                     ? 'Deleted the record'
                                     : entry.field
-                                      ? `Edited ${entry.field}`
-                                      : 'Edited the record'}
+                                      ? `Updated ${humanField(entry.field)}`
+                                      : 'Updated the record'}
                     </p>
                     {entry.field && entry.action === 'update' && (entry.old_value || entry.new_value) ? (
                       <p className="mt-0.5 break-words text-[12px] text-[var(--ink-3)]">
-                        {entry.old_value ? `${entry.old_value} → ` : ''}
-                        {entry.new_value || '—'}
+                        {formatActivityDetail(entry)}
                       </p>
                     ) : null}
                   </li>
@@ -761,7 +1401,7 @@ export default function RecordDetail({ moduleKey }) {
             )}
           </SectionCard>
 
-          {canEditZa ? (
+          {canEditZa && !isMonitoring ? (
             <SectionCard title="ZA review history" description="Visible to Zoning Administrators only">
               {history === null ? (
                 <div className="space-y-2">
@@ -792,13 +1432,15 @@ export default function RecordDetail({ moduleKey }) {
         </aside>
       </div>
 
+      <ConsistencyPanel moduleKey={moduleKey} recordId={record.id} />
+
       <Modal
         open={editOpen}
         onClose={() => {
           setEditOpen(false)
           setRefreshKey((value) => value + 1)
         }}
-        title={`Edit ${record.doc_no || 'untitled draft'}`}
+        title={`Edit ${displayName || 'untitled draft'}`}
         description="Changes save automatically and are checked against edits made by others."
         width="max-w-4xl"
       >
@@ -814,23 +1456,29 @@ export default function RecordDetail({ moduleKey }) {
           setEditOpen(false)
           setRefreshKey((value) => value + 1)
         }} /> : null}
+        {moduleKey === 'monitoring' ? <MonitoringForm embedded onClose={() => {
+          setEditOpen(false)
+          setRefreshKey((value) => value + 1)
+        }} /> : null}
       </Modal>
 
-      <CertificatePrintDialog
-        key={`${moduleKey}-${record.id}`}
-        open={printOpen}
-        onClose={() => setPrintOpen(false)}
-        moduleKey={moduleKey}
-        recordId={record.id}
-        onPrinted={() => setRefreshKey((value) => value + 1)}
-      />
+      {!isMonitoring ? (
+        <CertificatePrintDialog
+          key={`${moduleKey}-${record.id}`}
+          open={printOpen}
+          onClose={() => setPrintOpen(false)}
+          moduleKey={moduleKey}
+          recordId={record.id}
+          onPrinted={() => setRefreshKey((value) => value + 1)}
+        />
+      ) : null}
 
       <ConfirmDialog
         open={confirmOpen}
         onClose={() => setConfirmOpen(false)}
         onConfirm={remove}
         busy={deleting}
-        title={`Delete ${isDraft ? 'draft ' : ''}“${record.doc_no || 'Untitled draft'}”?`}
+        title={`Delete ${isDraft ? 'draft ' : ''}“${displayName || 'Untitled draft'}”?`}
         confirmLabel="Yes, delete it"
         description={`${owner ? `${owner} · ` : ''}This can’t be undone from the app. The record stays in the audit trail.`}
       />

@@ -5,11 +5,22 @@ import {
   opDraftSchema,
   zcSchema,
   zcDraftSchema,
+  monitoringSchema,
+  monitoringDraftSchema,
 } from '../shared/schemas.js'
 import { db, tx, barangayLabel } from './db.js'
 import { recordAudit } from './audit.js'
 import { duplicateOrWarnings, paymentsFor, reconcilePayments } from './payments.js'
-import { HttpError, likeTerm, normalizeDocNo, nowIso } from './util.js'
+import { HttpError, likeTerm, localDateIso, normalizeDocNo, nowIso } from './util.js'
+import { parseDocNumber } from './numbering.js'
+import { serializeLcConditions } from '../shared/lcConditions.js'
+import {
+  FOLLOW_UP_STATUSES,
+  FOLLOW_UP_STATUS_LABELS,
+  MONITORING_SOURCE_MODULES,
+  formatMonitoringConditionsText,
+  serializeMonitoringConditions,
+} from '../shared/monitoringConditions.js'
 
 /* Validation schemas are shared with the browser (shared/schemas.js). */
 
@@ -25,6 +36,46 @@ const auditJoins = `
 const auditSelect = `
   cu.name AS created_by_name, uu.name AS updated_by_name, du.name AS deleted_by_name,
   cbu.name AS completed_by_name, ebu.name AS editing_by_name`
+
+/** One calendar year after a `YYYY-MM-DD` date, for the LC condition 8 window. */
+export function addOneYear(dateIso) {
+  const [year, month, day] = String(dateIso || '').split('-').map(Number)
+  if (!year || !month || !day) return ''
+  return `${year + 1}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+}
+
+/**
+ * Why an Occupancy Permit may not use this Locational Clearance, or null when
+ * the link is valid. Condition 8 of the LC treats a clearance as revoked when
+ * the project has not commenced within one year, so the permit's own date is
+ * checked against that window.
+ */
+export function lcLinkProblem(lc, opDate) {
+  if (!lc) return 'That Locational Clearance was not found.'
+  if (lc.status !== 'complete') return 'This Locational Clearance is still a draft. Finish it before issuing a permit against it.'
+  if (lc.decision === 'Denied') return 'This Locational Clearance was Denied. An Occupancy Permit cannot be issued against it.'
+  if (!lc.decision) return 'This Locational Clearance has no decision yet. Record the Granted decision first.'
+  const expiry = addOneYear(lc.doc_date)
+  if (opDate && expiry && opDate > expiry) {
+    return `This Locational Clearance (dated ${lc.doc_date}) is more than one year old. Condition 8 treats it as revoked; use the legacy LC override for an old clearance.`
+  }
+  return null
+}
+
+function lcById(id) {
+  return db
+    .prepare('SELECT doc_no, doc_date, owner_name, project_type, special_conditions, decision, status FROM locational_clearances WHERE id = ? AND deleted_at IS NULL')
+    .get(Number(id))
+}
+
+/** A new or newly completed permit must have a usable clearance behind it. */
+function assertOpLinkForCompletion(data) {
+  if (!data.lc_id) return
+  const problem = lcLinkProblem(lcById(data.lc_id), data.date_issued)
+  if (problem) {
+    throw new HttpError(422, problem, { code: 'lc_not_usable', fieldErrors: { lc_id: problem } })
+  }
+}
 
 const auditExportColumns = [
   { key: 'created_by_name', label: 'Encoded by', type: 'text', importable: false },
@@ -44,6 +95,8 @@ export const ZA_ONLY_FIELDS = {
   lc: ['decision', 'remarks', 'legacy_issued', 'legacy_issued_by', 'legacy_issued_at'],
   op: ['za_comment', 'legacy_issued', 'legacy_issued_by', 'legacy_issued_at'],
   zc: ['remarks', 'legacy_issued', 'legacy_issued_by', 'legacy_issued_at'],
+  // The monitoring result belongs to the inspector, so nothing is ZA-only.
+  monitoring: [],
 }
 
 const APPROVAL_COLUMNS = {
@@ -98,16 +151,25 @@ export const MODULES = {
     zaFieldLabel: 'Remarks (Zoning Admin / OR use only)',
     columns: [
       'doc_date',
+      'date_received',
       'doc_no',
       'owner_name',
+      'applicant_address',
+      'corporation_name',
+      'corporation_address',
+      'right_over_land',
       'barangay_id',
       'classification_id',
       'land_area',
       'lot_no',
+      'oct_tct_td_no',
       'building_coverage',
+      'total_building_area',
+      'gross_area',
       'project_type',
       'decision',
       'special_conditions',
+      'conditions_json',
       'or_no',
       'or_date',
       'amount_paid',
@@ -119,9 +181,12 @@ export const MODULES = {
       LEFT JOIN classifications c ON c.id = r.classification_id
       LEFT JOIN users clearance_au ON clearance_au.id = r.clearance_approved_by
       ${auditJoins}`,
-    selectSql: `SELECT r.*, b.number AS brgy_no, b.name AS brgy_name, c.name AS classification_name,
-      clearance_au.name AS clearance_approved_by_name, ${auditSelect}`,
-    searchColumns: ['r.doc_no', 'r.owner_name', 'r.lot_no', 'r.project_type', 'r.or_no', 'b.name', 'b.number'],
+    selectSql: `SELECT r.*, b.number AS brgy_no, b.name AS brgy_name, c.name AS classification_name, c.citation AS classification_citation,
+      clearance_au.name AS clearance_approved_by_name,
+      (SELECT COUNT(*) FROM occupancy_permits o
+        WHERE o.lc_id = r.id AND o.deleted_at IS NULL AND o.status = 'complete') AS op_count,
+      ${auditSelect}`,
+    searchColumns: ['r.doc_no', 'r.owner_name', 'r.corporation_name', 'r.lot_no', 'r.project_type', 'r.or_no', 'b.name', 'b.number'],
     filterColumns: {
       classification_id: 'r.classification_id',
       decision: 'r.decision',
@@ -134,14 +199,38 @@ export const MODULES = {
       owner: 'r.owner_name',
       location: 'b.number',
       classification: 'c.name',
+      lot: 'r.lot_no',
+      title: 'r.oct_tct_td_no',
       area: 'r.land_area',
+      building_coverage: 'r.building_coverage',
+      building_area: 'r.total_building_area',
+      gross_area: 'r.gross_area',
       amount: 'r.amount_paid',
       decision: 'r.decision',
       updated: 'r.updated_at',
     },
-    defaultSort: 'date',
+    defaultSort: 'doc_no',
     schema: lcSchema,
     draftSchema: lcDraftSchema,
+    floors: true,
+    prepare(input) {
+      if (!Array.isArray(input.building_floors) || input.building_floors.length === 0) return input
+      const cleaned = input.building_floors
+        .filter((row) => row && (String(row.floor_level ?? '').trim() !== '' || (row.area !== '' && row.area !== null && row.area !== undefined)))
+        .map((row) => ({
+          floor_level: String(row.floor_level ?? '').trim(),
+          area: row.area === '' || row.area === null || row.area === undefined ? '' : Number(String(row.area).replace(/[,\s]/g, '')),
+        }))
+      if (!cleaned.length) return input
+      const total =
+        Math.round(cleaned.reduce((sum, row) => sum + (Number.isFinite(Number(row.area)) ? Number(row.area) : 0), 0) * 100) /
+        100
+      return {
+        ...input,
+        building_floors: cleaned,
+        total_building_area: total,
+      }
+    },
     // Option A: the decision is recorded by ZA after submission, so it is not
     // a completion requirement for any role.
     requiredFields: {
@@ -151,28 +240,44 @@ export const MODULES = {
       barangay_id: 'Location of Property',
       classification_id: 'Zoning Classification',
       land_area: 'Total Land Area',
+      project_type: 'Type of Project',
+      lot_no: 'Lot No.',
     },
     warn(record) {
-      if (
-        record.building_coverage !== null &&
-        record.land_area !== null &&
-        Number(record.building_coverage) > Number(record.land_area)
-      ) {
-        return [
-          'The building coverage is bigger than the land area. Please check both numbers (saving is still allowed).',
-        ]
+      const warnings = []
+      const landArea = Number(record.land_area)
+      const hasLandArea = record.land_area !== null && record.land_area !== undefined && landArea > 0
+      if (record.building_coverage !== null && hasLandArea && Number(record.building_coverage) > landArea) {
+        warnings.push('The building coverage is bigger than the land area. Please check both numbers.')
       }
-      return []
+      if (
+        record.total_building_area !== null &&
+        record.total_building_area !== undefined &&
+        hasLandArea &&
+        Number(record.total_building_area) > landArea
+      ) {
+        warnings.push(
+          'The total building area is bigger than the land area. That is normal for a multi-storey building; check the floor areas if it is not.',
+        )
+      }
+      return warnings
     },
     exportColumns: [
       { key: 'doc_date', label: 'Date', type: 'date' },
       { key: 'doc_no', label: 'Locational Decision No.', type: 'text' },
       { key: 'owner_name', label: 'Name of Owner', type: 'text' },
+      { key: 'applicant_address', label: 'Address / Telephone of Applicant', type: 'text' },
+      { key: 'corporation_name', label: 'Name of Corporation', type: 'text' },
+      { key: 'corporation_address', label: 'Address / Telephone of Corporation', type: 'text' },
+      { key: 'right_over_land', label: 'Right Over Land', type: 'text' },
       { key: 'location', label: 'Location of Property', type: 'text' },
       { key: 'classification_name', label: 'Zoning Classification', type: 'text' },
       { key: 'land_area', label: 'Total Land Area (sq. m.)', type: 'number' },
       { key: 'lot_no', label: 'Lot No.', type: 'text' },
+      { key: 'oct_tct_td_no', label: 'OCT/TCT/TD No.', type: 'text' },
       { key: 'building_coverage', label: 'Bldg. Coverage (sq. m.)', type: 'number' },
+      { key: 'total_building_area', label: 'Total Building Area (sq. m.)', type: 'number' },
+      { key: 'gross_area', label: 'Gross Area (sq. m.)', type: 'number' },
       { key: 'project_type', label: 'Type of Project', type: 'text' },
       { key: 'decision', label: 'Decision', type: 'text' },
       { key: 'special_conditions', label: 'Special Condition/s (if any)', type: 'text' },
@@ -181,17 +286,40 @@ export const MODULES = {
       { key: 'amount_paid', label: 'Amount Paid', type: 'number' },
       { key: 'remarks', label: 'Remarks (Zoning Admin / OR use only)', type: 'text' },
       { key: 'inspection_remarks', label: 'Inspection Remarks', type: 'text' },
+      { key: 'date_received', label: 'Date of Receipt', type: 'date' },
       ...auditExportColumns,
     ],
     importFields: [
       { key: 'doc_no', label: 'Locational Decision No.', type: 'text', required: true },
       { key: 'doc_date', label: 'Date', type: 'date', required: true, aliases: ['date encoded'] },
       { key: 'owner_name', label: 'Name of Owner', type: 'text', required: true, aliases: ['owner'] },
+      { key: 'applicant_address', label: 'Address / Telephone of Applicant', type: 'text' },
+      { key: 'corporation_name', label: 'Name of Corporation', type: 'text', aliases: ['corporation'] },
+      { key: 'corporation_address', label: 'Address / Telephone of Corporation', type: 'text' },
+      { key: 'right_over_land', label: 'Right Over Land', type: 'text' },
       { key: 'location', label: 'Location of Property', type: 'barangay', required: true, aliases: ['barangay', 'brgy'] },
       { key: 'classification_name', label: 'Zoning Classification', type: 'classification', required: true, aliases: ['classification'] },
       { key: 'land_area', label: 'Total Land Area (sq. m.)', type: 'number', required: true, aliases: ['total land area', 'land area'] },
       { key: 'lot_no', label: 'Lot No.', type: 'text' },
-      { key: 'building_coverage', label: 'Bldg. Coverage (sq. m.)', type: 'number', aliases: ['building coverage'] },
+      { key: 'oct_tct_td_no', label: 'OCT/TCT/TD No.', type: 'text', aliases: ['tct no', 'oct/tct/td no', 'title no'] },
+      {
+        key: 'building_coverage',
+        label: 'Bldg. Coverage (sq. m.)',
+        type: 'number',
+        aliases: ['building coverage'],
+      },
+      {
+        key: 'total_building_area',
+        label: 'Total Building Area (sq. m.)',
+        type: 'number',
+        aliases: ['building area', 'floor area', 'total floor area'],
+      },
+      {
+        key: 'gross_area',
+        label: 'Gross Area (sq. m.)',
+        type: 'number',
+        aliases: ['gross area', 'gross floor area', 'gfa'],
+      },
       { key: 'project_type', label: 'Type of Project', type: 'text' },
       { key: 'decision', label: 'Decision', type: 'select', options: ['Granted', 'Denied'] },
       { key: 'special_conditions', label: 'Special Condition/s (if any)', type: 'text', aliases: ['special conditions', 'special condition'] },
@@ -200,6 +328,7 @@ export const MODULES = {
       { key: 'amount_paid', label: 'Amount Paid', type: 'number' },
       { key: 'remarks', label: 'Remarks (Zoning Admin / OR use only)', type: 'text', aliases: ['remarks', 'za remarks'] },
       { key: 'inspection_remarks', label: 'Inspection Remarks', type: 'text' },
+      { key: 'date_received', label: 'Date of Receipt', type: 'date', aliases: ['date received', 'date of receipt', 'received'] },
     ],
   },
 
@@ -243,7 +372,7 @@ export const MODULES = {
       amount: 'r.amount_paid',
       updated: 'r.updated_at',
     },
-    defaultSort: 'date',
+    defaultSort: 'doc_no',
     schema: opSchema,
     draftSchema: opDraftSchema,
     requiredFields: {
@@ -258,17 +387,21 @@ export const MODULES = {
       if (data.manual_override) {
         data.lc_id = null
       } else if (data.lc_id) {
-        const lc = db
-          .prepare(
-            `SELECT doc_no, doc_date, owner_name, project_type, special_conditions
-               FROM locational_clearances WHERE id = ? AND deleted_at IS NULL`,
-          )
-          .get(Number(data.lc_id))
+        const lc = lcById(data.lc_id)
         if (!lc) {
           throw new HttpError(422, 'Please check the highlighted fields.', {
             code: 'validation',
             fieldErrors: { lc_id: 'That Locational Clearance was not found.' },
           })
+        }
+        if (!context.existing || Number(context.existing.lc_id) !== Number(data.lc_id)) {
+          const problem = lcLinkProblem(lc, data.date_issued)
+          if (problem) {
+            throw new HttpError(422, problem, {
+              code: 'lc_not_usable',
+              fieldErrors: { lc_id: problem },
+            })
+          }
         }
         data.lc_no = lc.doc_no
         data.lc_approval_date = lc.doc_date
@@ -283,13 +416,22 @@ export const MODULES = {
       }
       return data
     },
-    warn() {
-      return []
+    warn(record) {
+      const warnings = []
+      if (record.lc_id) {
+        const problem = lcLinkProblem(lcById(record.lc_id), record.date_issued)
+        if (problem) warnings.push(problem)
+      }
+      return warnings
     },
     exportColumns: [
       { key: 'doc_no', label: 'Occupancy Permit Cert No.', type: 'text' },
       { key: 'date_issued', label: 'Date Issued', type: 'date' },
       { key: 'owner_name', label: 'Name of Owner', type: 'text' },
+      { key: 'applicant_address', label: 'Address / Telephone of Applicant', type: 'text' },
+      { key: 'corporation_name', label: 'Name of Corporation', type: 'text' },
+      { key: 'corporation_address', label: 'Address / Telephone of Corporation', type: 'text' },
+      { key: 'right_over_land', label: 'Right Over Land', type: 'text' },
       { key: 'lc_no', label: 'Locational Clearance No.', type: 'text' },
       { key: 'lc_approval_date', label: 'Date of Approval of LC', type: 'date' },
       { key: 'lc_project_type', label: 'Type of Project (in the LC)', type: 'text' },
@@ -316,6 +458,10 @@ export const MODULES = {
       },
       { key: 'date_issued', label: 'Date Issued', type: 'date', required: true },
       { key: 'owner_name', label: 'Name of Owner', type: 'text', required: true, aliases: ['owner'] },
+      { key: 'applicant_address', label: 'Address / Telephone of Applicant', type: 'text' },
+      { key: 'corporation_name', label: 'Name of Corporation', type: 'text', aliases: ['corporation'] },
+      { key: 'corporation_address', label: 'Address / Telephone of Corporation', type: 'text' },
+      { key: 'right_over_land', label: 'Right Over Land', type: 'text' },
       { key: 'lc_no', label: 'Locational Clearance No.', type: 'lc', aliases: ['lc no', 'locational clearance'] },
       { key: 'lc_approval_date', label: 'Date of Approval of LC', type: 'date' },
       { key: 'lc_project_type', label: 'Type of Project (in the LC)', type: 'text' },
@@ -354,6 +500,7 @@ export const MODULES = {
       'lot_no',
       'oct_tct_td_no',
       'total_area',
+      'area_to_classify',
       'barangay_id',
       'tax_declaration_classification',
       'existing_classification_id',
@@ -361,16 +508,60 @@ export const MODULES = {
       'date_issued',
       'amount_paid',
       'remarks',
+      'project_type',
+      'lc_no',
+      'lc_approval_date',
     ],
     areas: true,
+    // Repeatable free-text rows for the classification written in the tax declaration.
+    taxClassifications: true,
+    taxDeclarations: true,
+    prepare(input) {
+      const data = { ...input }
+      if (Array.isArray(data.tax_declaration_classifications)) {
+        const names = data.tax_declaration_classifications
+          .map((name) => (name === null || name === undefined ? '' : String(name).trim()))
+          .filter(Boolean)
+          .slice(0, 40)
+        data.tax_declaration_classifications = names
+        data.tax_declaration_classification = names.length ? names.join('; ') : null
+      } else if (data.tax_declaration_classification) {
+        // Excel imports and older clients send only the single text value.
+        const legacy = String(data.tax_declaration_classification).trim()
+        if (legacy) data.tax_declaration_classifications = [legacy]
+      }
+      if (Array.isArray(data.tax_declarations)) {
+        const seen = new Set()
+        const cleaned = []
+        for (const row of data.tax_declarations) {
+          if (!row || typeof row !== 'object') continue
+          const tdNo = String(row.td_no ?? '').trim()
+          const classification = row.classification === null || row.classification === undefined ? '' : String(row.classification).trim()
+          const areaEmpty = row.area === null || row.area === undefined || String(row.area).trim() === ''
+          if (!tdNo && !classification && areaEmpty) continue
+          if (tdNo) {
+            if (seen.has(tdNo)) continue
+            seen.add(tdNo)
+          }
+          cleaned.push({
+            td_no: tdNo,
+            classification: classification || null,
+            area: areaEmpty ? null : row.area,
+          })
+        }
+        data.tax_declarations = cleaned
+        data.oct_tct_td_no = cleaned.map((row) => row.td_no).filter(Boolean).join('; ') || null
+      }
+      return data
+    },
     fromSql: `FROM zoning_certificates r
       LEFT JOIN barangays b ON b.id = r.barangay_id
       LEFT JOIN classifications c ON c.id = r.existing_classification_id
       LEFT JOIN users approval_au ON approval_au.id = r.approved_by
       ${auditJoins}`,
-    selectSql: `SELECT r.*, b.number AS brgy_no, b.name AS brgy_name, c.name AS classification_name,
+    selectSql: `SELECT r.*, b.number AS brgy_no, b.name AS brgy_name, c.name AS classification_name, c.citation AS classification_citation,
       approval_au.name AS approval_by_name, ${auditSelect}`,
-    searchColumns: ['r.doc_no', 'r.registered_owner', 'r.lot_no', 'r.oct_tct_td_no', 'r.or_no', 'b.name', 'b.number'],
+    searchColumns: ['r.doc_no', 'r.registered_owner', 'r.lot_no', 'r.oct_tct_td_no', 'r.or_no', 'r.project_type', 'r.lc_no', 'b.name', 'b.number'],
     filterColumns: {
       classification_id: 'r.existing_classification_id',
       barangay_id: 'r.barangay_id',
@@ -382,11 +573,14 @@ export const MODULES = {
       owner: 'r.registered_owner',
       location: 'b.number',
       classification: 'c.name',
+      lot: 'r.lot_no',
+      title: 'r.oct_tct_td_no',
       area: 'r.total_area',
+      classify_area: 'r.area_to_classify',
       amount: 'r.amount_paid',
       updated: 'r.updated_at',
     },
-    defaultSort: 'date',
+    defaultSort: 'doc_no',
     schema: zcSchema,
     draftSchema: zcDraftSchema,
     requiredFields: {
@@ -395,17 +589,30 @@ export const MODULES = {
       total_area: 'Total Area',
       barangay_id: 'Property Location',
       date_issued: 'Date Issued',
+      lot_no: 'Lot No.',
     },
     warn(record) {
+      const warnings = []
       const sum = (record.areas || []).reduce((total, area) => total + Number(area.area || 0), 0)
-      if ((record.areas || []).length && Math.abs(sum - Number(record.total_area || 0)) > 0.009) {
-        return [
-          `The area per classification adds up to ${sum.toFixed(2)} sq. m., but the total area is ${Number(
-            record.total_area || 0,
-          ).toFixed(2)} sq. m. Please check both (saving is still allowed).`,
-        ]
+      const totalArea = Number(record.total_area || 0)
+      const hasTarget = record.area_to_classify !== null && record.area_to_classify !== undefined
+      const target = hasTarget ? Number(record.area_to_classify) : totalArea
+      if (hasTarget && totalArea > 0 && target > totalArea + 0.009) {
+        warnings.push(
+          `Area to be classified (${target.toFixed(2)} sq. m.) exceeds Total Area (${totalArea.toFixed(
+            2,
+          )} sq. m.). Please check both (saving is still allowed).`,
+        )
       }
-      return []
+      if ((record.areas || []).length && Math.abs(sum - target) > 0.009) {
+        const label = hasTarget ? 'area to be classified' : 'total area'
+        warnings.push(
+          `The area per classification adds up to ${sum.toFixed(2)} sq. m., but the ${label} is ${target.toFixed(
+            2,
+          )} sq. m. Please check both (saving is still allowed).`,
+        )
+      }
+      return warnings
     },
     exportColumns: [
       { key: 'doc_no', label: 'Zoning Certificate No.', type: 'text' },
@@ -413,14 +620,19 @@ export const MODULES = {
       { key: 'lot_no', label: 'Lot No.', type: 'text' },
       { key: 'oct_tct_td_no', label: 'OCT/TCT/TD No.', type: 'text' },
       { key: 'total_area', label: 'Total Area (sq. m.)', type: 'number' },
+      { key: 'area_to_classify', label: 'Area to be Classified (sq. m.)', type: 'number' },
       { key: 'location', label: 'Property Location', type: 'text' },
       { key: 'tax_declaration_classification', label: 'Classification in the Tax Declaration', type: 'text' },
       { key: 'classification_name', label: 'Existing Classification (per Zoning Ordinance)', type: 'text' },
       { key: 'area_breakdown', label: 'Area per Classification', type: 'text' },
+      { key: 'tax_declarations_detail', label: 'Tax Declarations (Detail)', type: 'text' },
       { key: 'or_no', label: 'OR No.', type: 'text' },
       { key: 'date_issued', label: 'Date Issued', type: 'date' },
       { key: 'amount_paid', label: 'Amount Paid', type: 'number' },
       { key: 'remarks', label: 'Remarks (Zoning Administrator use only)', type: 'text' },
+      { key: 'project_type', label: 'Project Description (certificate)', type: 'text' },
+      { key: 'lc_no', label: 'Locational Clearance No. (certificate)', type: 'text' },
+      { key: 'lc_approval_date', label: 'LC Date of Issue (certificate)', type: 'date' },
       ...auditExportColumns,
     ],
     importFields: [
@@ -434,6 +646,12 @@ export const MODULES = {
         type: 'number',
         required: true,
         aliases: ['total area per sq m', 'total area per sq. m.', 'total area sq m', 'total area'],
+      },
+      {
+        key: 'area_to_classify',
+        label: 'Area to be Classified (sq. m.)',
+        type: 'number',
+        aliases: ['area to be classified', 'classified area'],
       },
       { key: 'location', label: 'Property Location', type: 'barangay', required: true, aliases: ['barangay', 'brgy'] },
       { key: 'tax_declaration_classification', label: 'Classification in the Tax Declaration', type: 'text' },
@@ -453,7 +671,224 @@ export const MODULES = {
       { key: 'date_issued', label: 'Date Issued', type: 'date' },
       { key: 'amount_paid', label: 'Amount Paid', type: 'number' },
       { key: 'remarks', label: 'Remarks (Zoning Administrator use only)', type: 'text', aliases: ['remarks'] },
+      { key: 'project_type', label: 'Project Description (certificate)', type: 'text', aliases: ['project description', 'type of project'] },
+      { key: 'lc_no', label: 'Locational Clearance No. (certificate)', type: 'text', aliases: ['locational clearance no', 'lc no'] },
+      { key: 'lc_approval_date', label: 'LC Date of Issue (certificate)', type: 'date', aliases: ['date of approval of lc', 'lc date'] },
     ],
+  },
+
+  monitoring: {
+    key: 'monitoring',
+    table: 'monitoring_records',
+    label: 'Monitoring',
+    plural: 'Monitoring Records',
+    docLabel: 'Business Name',
+    dateColumn: 'r.inspection_date',
+    decisionColumn: null,
+    zaField: null,
+    // No Excel import, document number or collection for this registry.
+    importable: false,
+    docNumber: false,
+    hasAmount: false,
+    columns: [
+      'inspection_date',
+      'business_name',
+      'business_owner',
+      'barangay_id',
+      'lot_no',
+      'oct_tct_td_no',
+      'decision',
+      'remarks',
+      'inspector_id',
+      'source_module',
+      'source_record_id',
+      'source_doc_no',
+      'follow_up_status',
+      'follow_up_date',
+      'conditions_json',
+    ],
+    fromSql: `FROM monitoring_records r
+      LEFT JOIN barangays b ON b.id = r.barangay_id
+      LEFT JOIN users ins ON ins.id = r.inspector_id
+      LEFT JOIN users approval_au ON approval_au.id = r.approved_by
+      LEFT JOIN locational_clearances slc ON r.source_module = 'lc' AND slc.id = r.source_record_id AND slc.deleted_at IS NULL
+      LEFT JOIN zoning_certificates szc ON r.source_module = 'zc' AND szc.id = r.source_record_id AND szc.deleted_at IS NULL
+      LEFT JOIN occupancy_permits sop ON r.source_module = 'op' AND sop.id = r.source_record_id AND sop.deleted_at IS NULL
+      ${auditJoins}`,
+    selectSql: `SELECT r.*, b.number AS brgy_no, b.name AS brgy_name, ins.name AS inspector_name,
+      approval_au.name AS approval_by_name,
+      COALESCE(slc.id, szc.id, sop.id) AS source_live_id,
+      COALESCE(slc.doc_no, szc.doc_no, sop.doc_no) AS source_live_doc_no,
+      COALESCE(slc.owner_name, szc.registered_owner, sop.owner_name) AS source_owner,
+      COALESCE(slc.status, szc.status, sop.status) AS source_status,
+      COALESCE(slc.doc_date, szc.date_issued, sop.date_issued) AS source_date,
+      slc.decision AS source_decision,
+      ${auditSelect}`,
+    searchColumns: [
+      'r.business_name',
+      'r.business_owner',
+      'r.lot_no',
+      'r.oct_tct_td_no',
+      'r.source_doc_no',
+      'slc.doc_no',
+      'szc.doc_no',
+      'sop.doc_no',
+      'slc.owner_name',
+      'szc.registered_owner',
+      'sop.owner_name',
+      'b.name',
+      'b.number',
+      'ins.name',
+    ],
+    filterColumns: {
+      decision: 'r.decision',
+      barangay_id: 'r.barangay_id',
+      inspector_id: 'r.inspector_id',
+      follow_up_status: 'r.follow_up_status',
+      source_module: 'r.source_module',
+    },
+    sortColumns: {
+      date: 'r.inspection_date',
+      business: 'r.business_name',
+      owner: 'r.business_owner',
+      location: 'b.number',
+      decision: 'r.decision',
+      inspector: 'ins.name',
+      follow_up: 'r.follow_up_date',
+      follow_up_status: 'r.follow_up_status',
+      source: 'r.source_doc_no',
+      updated: 'r.updated_at',
+    },
+    defaultSort: 'date',
+    schema: monitoringSchema,
+    draftSchema: monitoringDraftSchema,
+    requiredFields: {
+      inspection_date: 'Inspection Date',
+      business_name: 'Business Name',
+      business_owner: 'Business Owner',
+      barangay_id: 'Location',
+      inspector_id: 'Inspector',
+      decision: 'Decision',
+    },
+    prepare(input, context = {}) {
+      const data = { ...input }
+      const raw = data.inspector_id
+      const inspectorId =
+        raw === undefined || raw === null || raw === ''
+          ? context.user?.role === 'monitoring'
+            ? context.user.id
+            : null
+          : Number(raw)
+      if (inspectorId) {
+        const account = db.prepare('SELECT id, role, status FROM users WHERE id = ?').get(inspectorId)
+        if (!account || account.role !== 'monitoring' || account.status !== 'active') {
+          throw new HttpError(422, 'Please check the highlighted fields.', {
+            code: 'validation',
+            fieldErrors: { inspector_id: 'Choose an active Monitoring account.' },
+          })
+        }
+        data.inspector_id = Number(account.id)
+      } else {
+        data.inspector_id = null
+      }
+
+      const rawSourceModule =
+        data.source_module === undefined || data.source_module === null || String(data.source_module).trim() === ''
+          ? null
+          : String(data.source_module).trim().toLowerCase()
+      const rawSourceId =
+        data.source_record_id === undefined ||
+        data.source_record_id === null ||
+        String(data.source_record_id).trim() === ''
+          ? null
+          : Number(data.source_record_id)
+      if ((rawSourceModule && !rawSourceId) || (!rawSourceModule && rawSourceId)) {
+        throw new HttpError(422, 'Please check the highlighted fields.', {
+          code: 'validation',
+          fieldErrors: { source_record_id: 'Choose both the record type and the record to link.' },
+        })
+      }
+      if (rawSourceModule) {
+        if (!MONITORING_SOURCE_MODULES.includes(rawSourceModule)) {
+          throw new HttpError(422, 'Please check the highlighted fields.', {
+            code: 'validation',
+            fieldErrors: { source_module: 'Choose LC, ZC or OP.' },
+          })
+        }
+        if (!Number.isInteger(rawSourceId) || rawSourceId <= 0) {
+          throw new HttpError(422, 'Please check the highlighted fields.', {
+            code: 'validation',
+            fieldErrors: { source_record_id: 'Choose a valid record to link.' },
+          })
+        }
+        const sourceTable =
+          rawSourceModule === 'lc'
+            ? 'locational_clearances'
+            : rawSourceModule === 'zc'
+              ? 'zoning_certificates'
+              : 'occupancy_permits'
+        const sourceRow = db
+          .prepare(`SELECT id, doc_no FROM ${sourceTable} WHERE id = ? AND deleted_at IS NULL`)
+          .get(rawSourceId)
+        if (!sourceRow) {
+          throw new HttpError(422, 'Please check the highlighted fields.', {
+            code: 'validation',
+            fieldErrors: { source_record_id: 'The selected record could not be found.' },
+          })
+        }
+        data.source_module = rawSourceModule
+        data.source_record_id = Number(sourceRow.id)
+        data.source_doc_no = sourceRow.doc_no || null
+      } else {
+        data.source_module = null
+        data.source_record_id = null
+        data.source_doc_no = null
+      }
+
+      const rawFollowUpStatus =
+        data.follow_up_status === undefined ||
+        data.follow_up_status === null ||
+        String(data.follow_up_status).trim() === ''
+          ? null
+          : String(data.follow_up_status).trim()
+      if (rawFollowUpStatus && !FOLLOW_UP_STATUSES.includes(rawFollowUpStatus)) {
+        throw new HttpError(422, 'Please check the highlighted fields.', {
+          code: 'validation',
+          fieldErrors: { follow_up_status: 'Choose a valid follow-up status.' },
+        })
+      }
+      data.follow_up_status = rawFollowUpStatus
+      data.follow_up_date =
+        data.follow_up_date === undefined || data.follow_up_date === null || String(data.follow_up_date).trim() === ''
+          ? null
+          : String(data.follow_up_date).trim()
+      data.conditions_json = serializeMonitoringConditions(data.conditions_json)
+      return data
+    },
+    warn(record) {
+      const warnings = []
+      if (record.decision === 'Compliant' && record.follow_up_status === 'for_follow_up') {
+        warnings.push('Marked Compliant while Follow-up Status is set to For follow-up.')
+      }
+      return warnings
+    },
+    exportColumns: [
+      { key: 'inspection_date', label: 'Inspection Date', type: 'date' },
+      { key: 'business_name', label: 'Business Name', type: 'text' },
+      { key: 'business_owner', label: 'Business Owner', type: 'text' },
+      { key: 'location', label: 'Location', type: 'text' },
+      { key: 'lot_no', label: 'Lot No.', type: 'text' },
+      { key: 'oct_tct_td_no', label: 'OCT/TCT/TD No.', type: 'text' },
+      { key: 'decision', label: 'Decision', type: 'text' },
+      { key: 'remarks', label: 'Remarks', type: 'text' },
+      { key: 'inspector_name', label: 'Inspector', type: 'text' },
+      { key: 'source_label', label: 'Monitored Record', type: 'text' },
+      { key: 'follow_up_status_label', label: 'Follow-up Status', type: 'text' },
+      { key: 'follow_up_date', label: 'Follow-up Date', type: 'date' },
+      { key: 'conditions_text', label: 'Conditions', type: 'text' },
+      ...auditExportColumns,
+    ],
+    importFields: [],
   },
 }
 
@@ -479,10 +914,41 @@ const comparableAreas = (value) =>
     .filter((area) => area.classification_id !== null && area.area !== null)
     .sort((a, b) => a.classification_id - b.classification_id)
 
+const comparableTaxClassifications = (value) =>
+  (Array.isArray(value) ? value : [])
+    .map((name) => (name === null || name === undefined ? '' : String(name).trim()))
+    .filter(Boolean)
+
+const comparableFloors = (rows) =>
+  (Array.isArray(rows) ? rows : [])
+    .map((row) => ({
+      floor_level: String(row?.floor_level ?? '').trim(),
+      area: row?.area === null || row?.area === undefined || row?.area === '' ? null : Number(row.area),
+    }))
+    .filter((row) => row.floor_level !== '' || row.area !== null)
+
+const comparableTaxDeclarations = (rows) =>
+  (Array.isArray(rows) ? rows : [])
+    .map((row) => ({
+      td_no: String(row?.td_no ?? '').trim(),
+      classification: String(row?.classification ?? '').trim() || null,
+      area: row?.area === null || row?.area === undefined || row?.area === '' ? null : Number(row.area),
+    }))
+    .filter((row) => row.td_no || row.classification || row.area !== null)
+
+const comparableFor = (field, value, moduleKey = null) => {
+  if (field === 'areas') return comparableAreas(value)
+  if (field === 'tax_declaration_classifications') return comparableTaxClassifications(value)
+  if (field === 'tax_declarations') return comparableTaxDeclarations(value)
+  if (field === 'building_floors') return comparableFloors(value)
+  if (field === 'conditions_json') {
+    return moduleKey === 'monitoring' ? serializeMonitoringConditions(value) : serializeLcConditions(value)
+  }
+  return value
+}
+
 const sameValue = (a, b) =>
-  Array.isArray(a) || Array.isArray(b)
-    ? JSON.stringify(comparableAreas(a)) === JSON.stringify(comparableAreas(b))
-    : String(a ?? '') === String(b ?? '')
+  Array.isArray(a) || Array.isArray(b) ? JSON.stringify(a) === JSON.stringify(b) : String(a ?? '') === String(b ?? '')
 
 const comparablePayments = (rows) =>
   (Array.isArray(rows) ? rows : [])
@@ -550,14 +1016,41 @@ function serialize(mod, row) {
     version: Number(row.version),
     status: rowStatus(row),
     location: barangayLabel(row),
-    approved_at: row[approval.at] || null,
-    approved_by: row[approval.by] ?? null,
-    approved_by_name: row[approval.name] || null,
+    approved_at: approval ? row[approval.at] || null : null,
+    approved_by: approval ? row[approval.by] ?? null : null,
+    approved_by_name: approval ? row[approval.name] || null : null,
   }
   // The old QR preference is retired: the column stays in the database but is
   // no longer part of the API for any role.
   delete record.qr_generation_mode
   if (mod.key === 'op') record.manual_override = Boolean(row.manual_override)
+  // A completed occupancy permit against this clearance turns the number red
+  // in the registry and the record view.
+  if (mod.key === 'lc') {
+    record.op_count = Number(row.op_count || 0)
+    record.conditions_json = serializeLcConditions(row.conditions_json)
+  }
+  if (mod.key === 'monitoring') {
+    record.conditions_json = serializeMonitoringConditions(row.conditions_json)
+    record.conditions_text = formatMonitoringConditionsText(row.conditions_json)
+    record.follow_up_status_label = row.follow_up_status
+      ? FOLLOW_UP_STATUS_LABELS[row.follow_up_status] || row.follow_up_status
+      : ''
+    const liveDocNo = row.source_live_doc_no || row.source_doc_no || null
+    record.source_label =
+      row.source_module && liveDocNo
+        ? `${String(row.source_module).toUpperCase()} ${liveDocNo}`
+        : row.source_module && row.source_record_id
+          ? `${String(row.source_module).toUpperCase()} #${row.source_record_id}`
+          : null
+    record.source_missing = Boolean(row.source_module && row.source_record_id && !row.source_live_id)
+    record.source_owner = row.source_owner || null
+    record.source_status = row.source_status || null
+    record.source_date = row.source_date || null
+    record.source_decision = row.source_decision || null
+    delete record.source_live_id
+    delete record.source_live_doc_no
+  }
   if (record.status === 'draft') record.missing_fields = missingFieldsFor(mod.key, record)
   return record
 }
@@ -625,6 +1118,44 @@ export function getRecord(key, id) {
       .map((area) => ({ ...area, area: Number(area.area || 0) }))
     if (record.status === 'draft') record.missing_fields = missingFieldsFor(key, record)
   }
+  if (mod.taxClassifications) {
+    const names = db
+      .prepare('SELECT name FROM zc_tax_declaration_classifications WHERE zc_id = ? ORDER BY sort_order, id')
+      .all(id)
+      .map((row) => row.name)
+    record.tax_declaration_classifications =
+      names.length || !record.tax_declaration_classification ? names : [record.tax_declaration_classification]
+    if (record.status === 'draft') record.missing_fields = missingFieldsFor(key, record)
+  }
+  if (mod.taxDeclarations) {
+    record.tax_declarations = db
+      .prepare('SELECT id, td_no, classification, area FROM zc_tax_declarations WHERE zc_id = ? ORDER BY sort_order, id')
+      .all(id)
+      .map((row) => ({
+        id: Number(row.id),
+        td_no: row.td_no,
+        classification: row.classification || '',
+        area: row.area === null || row.area === undefined ? null : Number(row.area),
+      }))
+  }
+  if (mod.key === 'lc') {
+    record.linked_permits = db
+      .prepare(
+        `SELECT id, doc_no, date_issued FROM occupancy_permits
+          WHERE lc_id = ? AND deleted_at IS NULL AND status = 'complete'
+          ORDER BY date_issued, id`,
+      )
+      .all(id)
+    record.building_floors = db
+      .prepare(
+        `SELECT id, floor_level, area
+           FROM lc_building_floors
+          WHERE lc_id = ?
+          ORDER BY sort_order, id`,
+      )
+      .all(id)
+      .map((floor) => ({ id: Number(floor.id), floor_level: floor.floor_level, area: Number(floor.area || 0) }))
+  }
   record.payments = paymentsFor(key, id)
   record.payment_warnings = duplicateOrWarnings(key, id, record.payments)
   return record
@@ -655,12 +1186,14 @@ function buildWhere(mod, params, user) {
     }
     clauses.push(`r.status = 'complete' AND (r.decision IS NULL OR TRIM(r.decision) = '')`)
   }
-  if (params.imported === '1' || params.imported === 1 || params.imported === true) {
-    clauses.push('r.import_batch_id IS NOT NULL')
-  }
-  if (params.import_batch_id) {
-    clauses.push('r.import_batch_id = ?')
-    args.push(Number(params.import_batch_id))
+  if (mod.importable !== false) {
+    if (params.imported === '1' || params.imported === 1 || params.imported === true) {
+      clauses.push('r.import_batch_id IS NOT NULL')
+    }
+    if (params.import_batch_id) {
+      clauses.push('r.import_batch_id = ?')
+      args.push(Number(params.import_batch_id))
+    }
   }
   if (params.status === 'draft' || params.status === 'complete') {
     clauses.push('r.status = ?')
@@ -678,7 +1211,30 @@ function buildWhere(mod, params, user) {
     clauses.push(`${mod.dateColumn} <= ?`)
     args.push(String(params.to))
   }
+  if (mod.key === 'lc' && (params.withoutOp === '1' || params.withoutOp === 1 || params.withoutOp === true)) {
+    clauses.push(
+      `NOT EXISTS (SELECT 1 FROM occupancy_permits o WHERE o.lc_id = r.id AND o.deleted_at IS NULL AND o.status = 'complete')`,
+    )
+  }
+  if (mod.key === 'monitoring' && (params.overdue === '1' || params.overdue === 1 || params.overdue === true)) {
+    clauses.push(`r.follow_up_status = 'for_follow_up' AND r.follow_up_date IS NOT NULL AND r.follow_up_date < ?`)
+    args.push(localDateIso())
+  }
   return { where: clauses.join(' AND '), args }
+}
+
+/**
+ * Numeric order for document numbers: year first, then the running number.
+ * Numbers the parser cannot read (including a blank draft) stay at the end in
+ * both directions instead of jumping to the top on a descending sort.
+ */
+function compareDocNumbers(key, left, right, direction = 1) {
+  const a = parseDocNumber(key, left)
+  const b = parseDocNumber(key, right)
+  if (!a && !b) return 0
+  if (!a) return 1
+  if (!b) return -1
+  return direction * (a.year - b.year || a.number - b.number)
 }
 
 export function listRecords(key, params = {}, user = null) {
@@ -688,6 +1244,11 @@ export function listRecords(key, params = {}, user = null) {
   const summaryParams = { ...params }
   delete summaryParams.status
   delete summaryParams.mine
+  if (mod.key === 'monitoring') {
+    delete summaryParams.overdue
+    delete summaryParams.follow_up_status
+    delete summaryParams.decision
+  }
   const { where: summaryWhere, args: summaryArgs } = buildWhere(mod, summaryParams, user)
   const requestedPage = Number(params.page) || 1
   const sortKey = Object.hasOwn(mod.sortColumns, params.sort) ? params.sort : mod.defaultSort
@@ -702,32 +1263,69 @@ export function listRecords(key, params = {}, user = null) {
        COALESCE(SUM(CASE WHEN ${completeOnly} AND r.decision = 'Denied' THEN 1 ELSE 0 END), 0) AS denied,
        COALESCE(SUM(CASE WHEN ${completeOnly} AND (r.decision IS NULL OR TRIM(r.decision) = '') THEN 1 ELSE 0 END), 0) AS awaiting_decision`
     : '0 AS granted, 0 AS denied, 0 AS awaiting_decision'
+  const today = localDateIso()
+  const monitoringTotals =
+    mod.key === 'monitoring'
+      ? `,
+         COALESCE(SUM(CASE WHEN r.follow_up_status = 'for_follow_up' THEN 1 ELSE 0 END), 0) AS for_follow_up,
+         COALESCE(SUM(CASE WHEN r.follow_up_status = 'for_follow_up' AND r.follow_up_date IS NOT NULL AND r.follow_up_date < ? THEN 1 ELSE 0 END), 0) AS overdue,
+         COALESCE(SUM(CASE WHEN ${completeOnly} AND r.decision = 'Non-compliant' THEN 1 ELSE 0 END), 0) AS non_compliant,
+         COALESCE(SUM(CASE WHEN r.follow_up_status = 'resolved' THEN 1 ELSE 0 END), 0) AS resolved`
+      : ''
+  const monitoringTotalArgs = mod.key === 'monitoring' ? [today] : []
   const filtered = db
     .prepare(`SELECT COUNT(*) AS count ${mod.fromSql} WHERE ${where}`)
     .get(...args)
+  const collectionTotal =
+    mod.hasAmount === false
+      ? '0 AS total_collection'
+      : `COALESCE(SUM(CASE WHEN ${completeOnly} THEN r.amount_paid ELSE 0 END), 0) AS total_collection`
   const totals = db
     .prepare(
       `SELECT COUNT(*) AS count,
               COALESCE(SUM(CASE WHEN ${completeOnly} THEN 1 ELSE 0 END), 0) AS complete_count,
               COALESCE(SUM(CASE WHEN r.status = 'draft' THEN 1 ELSE 0 END), 0) AS draft_count,
-              COALESCE(SUM(CASE WHEN ${completeOnly} THEN r.amount_paid ELSE 0 END), 0) AS total_collection,
-              ${decisionTotals}
+              ${collectionTotal},
+              ${decisionTotals}${monitoringTotals}
          ${mod.fromSql} WHERE ${summaryWhere}`,
     )
-    .get(...summaryArgs)
+    .get(...monitoringTotalArgs, ...summaryArgs)
   const total = Number(filtered.count)
   const pages = Math.max(1, Math.ceil(total / pageSize))
   const page = Math.min(Math.max(1, requestedPage), pages)
-  const direction = String(params.dir).toLowerCase() === 'asc' ? 'ASC' : 'DESC'
-  const rows = db
+  const direction = params.dir
+    ? String(params.dir).toLowerCase() === 'asc'
+      ? 'ASC'
+      : 'DESC'
+    : sortKey === 'doc_no'
+      ? 'ASC'
+      : 'DESC'
+  // Document numbers are compared as year + running number, never as plain
+  // text: 2026-9 comes before 2026-10 and 2026-050 before 2026-100. The numbers
+  // are free-form, so the ordering happens here over the filtered set and the
+  // page is sliced afterwards. Other columns keep sorting in SQL.
+  const byDocNumber = sortKey === 'doc_no'
+  let rows = db
     .prepare(
-      `${mod.selectSql} ${mod.fromSql} WHERE ${where} ORDER BY ${mod.sortColumns[sortKey]} ${direction}, r.id ${direction} LIMIT ? OFFSET ?`,
+      `${mod.selectSql} ${mod.fromSql} WHERE ${where} ORDER BY ${mod.sortColumns[sortKey]} ${direction}, r.id ${direction}${
+        byDocNumber ? ' LIMIT 20000' : ' LIMIT ? OFFSET ?'
+      }`,
     )
-    .all(...args, pageSize, (page - 1) * pageSize)
+    .all(...args, ...(byDocNumber ? [] : [pageSize, (page - 1) * pageSize]))
     .map((row) => redactRecord(key, serialize(mod, row), user))
-  const last = db
-    .prepare(`SELECT doc_no FROM ${mod.table} WHERE deleted_at IS NULL AND doc_no IS NOT NULL AND TRIM(doc_no) <> '' ORDER BY id DESC LIMIT 1`)
-    .get()
+  if (byDocNumber) {
+    const sign = direction === 'ASC' ? 1 : -1
+    rows.sort((left, right) => compareDocNumbers(key, left.doc_no, right.doc_no, sign) || left.id - right.id)
+    rows = rows.slice((page - 1) * pageSize, page * pageSize)
+  }
+  const last =
+    mod.docNumber === false
+      ? null
+      : db
+          .prepare(
+            `SELECT doc_no FROM ${mod.table} WHERE deleted_at IS NULL AND doc_no IS NOT NULL AND TRIM(doc_no) <> '' ORDER BY id DESC LIMIT 1`,
+          )
+          .get()
   return {
     rows,
     total,
@@ -745,6 +1343,14 @@ export function listRecords(key, params = {}, user = null) {
             granted: Number(totals.granted || 0),
             denied: Number(totals.denied || 0),
             awaitingDecision: Number(totals.awaiting_decision || 0),
+          }
+        : {}),
+      ...(mod.key === 'monitoring'
+        ? {
+            forFollowUp: Number(totals.for_follow_up || 0),
+            overdue: Number(totals.overdue || 0),
+            nonCompliant: Number(totals.non_compliant || 0),
+            resolved: Number(totals.resolved || 0),
           }
         : {}),
     },
@@ -780,6 +1386,28 @@ export function allRecords(key, params = {}, user = null) {
       grouped.set(area.zc_id, list)
     }
     for (const record of records) record.areas = grouped.get(record.id) || []
+  }
+  if (mod.taxDeclarations && records.length) {
+    const placeholders = records.map(() => '?').join(', ')
+    const tdRows = db
+      .prepare(
+        `SELECT zc_id, td_no, classification, area
+           FROM zc_tax_declarations
+          WHERE zc_id IN (${placeholders})
+          ORDER BY sort_order, id`,
+      )
+      .all(...records.map((record) => record.id))
+    const grouped = new Map()
+    for (const row of tdRows) {
+      const list = grouped.get(row.zc_id) || []
+      list.push({
+        td_no: row.td_no,
+        classification: row.classification || '',
+        area: row.area === null || row.area === undefined ? null : Number(row.area),
+      })
+      grouped.set(row.zc_id, list)
+    }
+    for (const record of records) record.tax_declarations = grouped.get(record.id) || []
   }
   return records
 }
@@ -848,9 +1476,55 @@ function saveAreas(zcId, areas) {
   }
 }
 
+function saveTaxClassifications(zcId, names) {
+  db.prepare('DELETE FROM zc_tax_declaration_classifications WHERE zc_id = ?').run(zcId)
+  const insert = db.prepare(
+    'INSERT INTO zc_tax_declaration_classifications (zc_id, name, sort_order) VALUES (?, ?, ?)',
+  )
+  let index = 0
+  for (const value of names || []) {
+    const name = String(value ?? '').trim()
+    if (!name) continue
+    insert.run(zcId, name, index++)
+  }
+}
+
+function saveTaxDeclarations(zcId, rows) {
+  db.prepare('DELETE FROM zc_tax_declarations WHERE zc_id = ?').run(zcId)
+  const insert = db.prepare(
+    `INSERT INTO zc_tax_declarations (zc_id, td_no, classification, area, sort_order, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  )
+  const stamp = nowIso()
+  let index = 0
+  for (const row of rows || []) {
+    const tdNo = String(row?.td_no ?? '').trim()
+    if (!tdNo) continue
+    const classification = String(row?.classification ?? '').trim() || null
+    const area = row?.area === null || row?.area === undefined || row?.area === '' ? null : Number(row.area)
+    insert.run(zcId, tdNo, classification, Number.isFinite(area) ? area : null, index++, stamp, stamp)
+  }
+}
+
+function saveBuildingFloors(lcId, floors) {
+  db.prepare('DELETE FROM lc_building_floors WHERE lc_id = ?').run(lcId)
+  const insert = db.prepare(
+    'INSERT INTO lc_building_floors (lc_id, floor_level, area, sort_order) VALUES (?, ?, ?, ?)',
+  )
+  let index = 0
+  for (const row of floors || []) {
+    const level = String(row.floor_level ?? '').trim()
+    const area = Number(row.area)
+    if (!level || !Number.isFinite(area) || area < 0) continue
+    insert.run(lcId, level, Math.round(area * 100) / 100, index++)
+  }
+}
+
 function changedFields(mod, existing, data) {
   const changes = []
   for (const column of mod.columns) {
+    // The single column is the joined summary of the repeatable rows.
+    if (mod.taxClassifications && column === 'tax_declaration_classification') continue
     const before = existing[column] ?? null
     const after = data[column] === undefined ? null : data[column]
     if (String(before ?? '') !== String(after ?? '')) {
@@ -864,20 +1538,44 @@ function changedFields(mod, existing, data) {
       newValue: (data.areas || []).map((area) => `${area.classification_id}: ${area.area}`).join('; '),
     })
   }
+  if (
+    mod.taxClassifications &&
+    JSON.stringify(existing.tax_declaration_classifications || []) !==
+      JSON.stringify(data.tax_declaration_classifications || [])
+  ) {
+    changes.push({
+      field: 'tax_declaration_classifications',
+      oldValue: (existing.tax_declaration_classifications || []).join('; '),
+      newValue: (data.tax_declaration_classifications || []).join('; '),
+    })
+  }
+  if (
+    mod.taxDeclarations &&
+    data.tax_declarations !== undefined &&
+    JSON.stringify(comparableTaxDeclarations(existing.tax_declarations || [])) !==
+      JSON.stringify(comparableTaxDeclarations(data.tax_declarations || []))
+  ) {
+    changes.push({
+      field: 'tax_declarations',
+      oldValue: (existing.tax_declarations || []).map((r) => r.td_no).join('; '),
+      newValue: (data.tax_declarations || []).map((r) => r.td_no).join('; '),
+    })
+  }
   return changes
 }
 
 function writeRecord(mod, id, data, { user, version, status, completedAt, completedBy, clearPresence = true }) {
   const now = nowIso()
   const assignments = mod.columns.map((column) => `${column} = ?`).join(', ')
+  const docNoAssignment = mod.docNumber === false ? '' : ', doc_no_norm = ?'
   db.prepare(
     `UPDATE ${mod.table}
-        SET ${assignments}, doc_no_norm = ?, status = ?, completed_at = ?, completed_by = ?,
+        SET ${assignments}${docNoAssignment}, status = ?, completed_at = ?, completed_by = ?,
             version = ?, updated_by = ?, updated_at = ?${clearPresence ? ', editing_by = NULL, editing_at = NULL' : ''}
       WHERE id = ? AND deleted_at IS NULL`,
   ).run(
     ...mod.columns.map((column) => toDb(data[column])),
-    normalizeDocNo(data.doc_no) || null,
+    ...(mod.docNumber === false ? [] : [normalizeDocNo(data.doc_no) || null]),
     status,
     completedAt,
     completedBy,
@@ -887,6 +1585,9 @@ function writeRecord(mod, id, data, { user, version, status, completedAt, comple
     id,
   )
   if (mod.areas) saveAreas(id, data.areas)
+  if (mod.taxClassifications) saveTaxClassifications(id, data.tax_declaration_classifications)
+  if (mod.taxDeclarations && data.tax_declarations !== undefined) saveTaxDeclarations(id, data.tax_declarations)
+  if (mod.floors && data.building_floors !== undefined) saveBuildingFloors(id, data.building_floors)
 }
 
 export function createRecord(key, input, user, options = {}) {
@@ -899,27 +1600,21 @@ export function createRecord(key, input, user, options = {}) {
   if (!parsed.success) throw validationError(parsed.error, missingFieldsFor(key, prepared))
   const data = parsed.data
   const status = deriveStatus(key, data)
-  const normalized = normalizeDocNo(data.doc_no)
-  const duplicate = findDuplicate(mod, normalized)
+  if (key === 'op' && status === 'complete') assertOpLinkForCompletion(data)
+  const normalized = mod.docNumber === false ? null : normalizeDocNo(data.doc_no)
+  const duplicate = mod.docNumber === false ? null : findDuplicate(mod, normalized)
   if (duplicate) throw duplicateError(duplicate)
 
   const id = tx(() => {
     const now = nowIso()
-    const columns = [
-      ...mod.columns,
-      'doc_no_norm',
-      'status',
-      'completed_at',
-      'completed_by',
-      'version',
-      'created_by',
-      'updated_by',
-      'created_at',
-      'updated_at',
-    ]
-    const values = [
-      ...mod.columns.map((column) => toDb(data[column])),
-      normalized || null,
+    const columns = [...mod.columns]
+    const values = mod.columns.map((column) => toDb(data[column]))
+    if (mod.docNumber !== false) {
+      columns.push('doc_no_norm')
+      values.push(normalized || null)
+    }
+    columns.push('status', 'completed_at', 'completed_by', 'version', 'created_by', 'updated_by', 'created_at', 'updated_at')
+    values.push(
       status,
       status === 'complete' ? now : null,
       status === 'complete' ? user.id : null,
@@ -928,7 +1623,7 @@ export function createRecord(key, input, user, options = {}) {
       user.id,
       now,
       now,
-    ]
+    )
     if (options.importBatchId || input.import_batch_id) {
       columns.push('import_batch_id')
       values.push(Number(options.importBatchId || input.import_batch_id))
@@ -938,6 +1633,9 @@ export function createRecord(key, input, user, options = {}) {
       .run(...values)
     const recordId = Number(info.lastInsertRowid)
     if (mod.areas) saveAreas(recordId, data.areas)
+    if (mod.taxClassifications) saveTaxClassifications(recordId, data.tax_declaration_classifications)
+    if (mod.taxDeclarations && data.tax_declarations !== undefined) saveTaxDeclarations(recordId, data.tax_declarations)
+    if (mod.floors && data.building_floors !== undefined) saveBuildingFloors(recordId, data.building_floors)
     const action = options.action || 'create'
     recordAudit({
       entityType: key,
@@ -992,13 +1690,20 @@ export function updateRecord(key, id, input, user) {
   assertZaFields(mod, user, input, existing)
   const inputWithZa = withStoredZaFields(mod, user, input, existing)
   const prepared = mod.prepare
-    ? mod.prepare({ ...inputWithZa, lc_id: input.lc_id ?? existing.lc_id }, { user, existing })
+    ? mod.prepare(
+      {
+        ...inputWithZa,
+        lc_id: input.lc_id === undefined ? existing.lc_id : input.lc_id,
+      },
+      { user, existing },
+    )
     : inputWithZa
   const data = parseStoredRecord(key, existing, prepared)
   const nextStatus = existing.status === 'complete' ? 'complete' : deriveStatus(key, data)
+  if (key === 'op' && nextStatus === 'complete' && existing.status !== 'complete') assertOpLinkForCompletion(data)
 
   const normalized = normalizeDocNo(data.doc_no)
-  const duplicate = findDuplicate(mod, normalized, id)
+  const duplicate = mod.docNumber === false ? null : findDuplicate(mod, normalized, id)
   if (duplicate) throw duplicateError(duplicate)
 
   tx(() => {
@@ -1065,7 +1770,13 @@ export function mergeRecord(key, id, input, user) {
   for (const field of zaOnlyFieldsFor(key)) {
     if (Object.hasOwn(changes, field)) assertZaFields(mod, user, { [field]: changes[field]?.to }, existing)
   }
-  const allowed = new Set([...mod.columns, ...(mod.areas ? ['areas'] : [])])
+  const allowed = new Set([
+    ...mod.columns,
+    ...(mod.areas ? ['areas'] : []),
+    ...(mod.taxClassifications ? ['tax_declaration_classifications'] : []),
+    ...(mod.taxDeclarations ? ['tax_declarations'] : []),
+    ...(mod.floors ? ['building_floors'] : []),
+  ])
   const candidate = { ...existing }
   const applied = {}
   const conflicts = []
@@ -1088,9 +1799,9 @@ export function mergeRecord(key, id, input, user) {
   for (const [field, change] of Object.entries(changes)) {
     if (field === 'payments') continue
     if (!allowed.has(field) || !change || typeof change !== 'object') continue
-    const current = field === 'areas' ? comparableAreas(existing.areas) : existing[field]
-    const from = field === 'areas' ? comparableAreas(change.from) : change.from
-    const to = field === 'areas' ? comparableAreas(change.to) : change.to
+    const current = comparableFor(field, existing[field], key)
+    const from = comparableFor(field, change.from, key)
+    const to = comparableFor(field, change.to, key)
     if (sameValue(current, to)) continue
     if (!sameValue(current, from)) {
       conflicts.push({ field, current, attempted: to })
@@ -1115,14 +1826,14 @@ export function mergeRecord(key, id, input, user) {
 
   const prepared = mod.prepare ? mod.prepare(candidate, { user, existing }) : candidate
   const data = parseStoredRecord(key, existing, prepared)
-  const duplicate = findDuplicate(mod, normalizeDocNo(data.doc_no), id)
+  const duplicate = mod.docNumber === false ? null : findDuplicate(mod, normalizeDocNo(data.doc_no), id)
   if (duplicate) throw duplicateError(duplicate)
 
   tx(() => {
     const current = getRecord(key, id)
     if (!current) throw new HttpError(404, `${mod.label} not found.`)
     for (const [field, change] of Object.entries(applied)) {
-      const live = field === 'areas' ? comparableAreas(current.areas) : current[field]
+      const live = comparableFor(field, current[field], key)
       if (!sameValue(live, change.from) && !sameValue(live, change.to)) {
         throw new HttpError(409, 'Someone else changed a field while you were saving.', {
           code: 'field_conflicts',
@@ -1137,6 +1848,7 @@ export function mergeRecord(key, id, input, user) {
     // be reverted, and a live complete record can never lose a required field.
     const derived = deriveStatus(key, data)
     if (current.status === 'complete' && derived !== 'complete') throw requiredEmptyError(key, data)
+    if (key === 'op' && derived === 'complete' && current.status !== 'complete') assertOpLinkForCompletion(data)
     const nextStatus = current.status === 'complete' ? 'complete' : derived
     writeRecord(mod, id, data, {
       user,
@@ -1163,6 +1875,8 @@ export function mergeRecord(key, id, input, user) {
 
   if (applied.payments) {
     reconcilePayments(key, id, { payments: applied.payments.to })
+  } else if (applied.or_no || applied.or_date || applied.amount_paid) {
+    reconcilePayments(key, id, {})
   }
 
   const record = getRecord(key, id)
@@ -1182,6 +1896,7 @@ export function approveRecord(key, id, input, user) {
   if (!isZa(user)) throw new HttpError(403, 'Only the Zoning Administrator can approve records.')
   const mod = MODULES[key]
   const approval = APPROVAL_COLUMNS[key]
+  if (!approval) throw new HttpError(404, `${mod.label} records do not require Zoning Administrator approval.`)
   const existing = getRecord(key, id)
   if (!existing) throw new HttpError(404, `${mod.label} not found.`)
   if (existing[approval.at]) return { record: existing }

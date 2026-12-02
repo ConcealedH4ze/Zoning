@@ -101,6 +101,28 @@ export default function AdminHome() {
         </Alert>
       ) : null}
 
+      {data?.backupHealth && (data.backupHealth.stale || data.backupHealth.error || data.backupHealth.mirrorError) ? (
+        <Alert
+          tone="warn"
+          className="mb-4"
+          title="Backups need attention"
+          action={
+            <Link to="/settings" className="btn btn-secondary btn-sm">
+              Open backup settings
+            </Link>
+          }
+        >
+          {data.backupHealth.error
+            ? `The last backup failed: ${data.backupHealth.error}.`
+            : data.backupHealth.stale
+              ? 'No verified backup is recent enough.'
+              : 'The mirror copy failed.'}{' '}
+          {data.backupHealth.lastOkAt
+            ? `Last verified ${formatDateTime(data.backupHealth.lastOkAt)}.`
+            : 'No backup has passed verification yet.'}
+        </Alert>
+      ) : null}
+
       {!data && !error ? (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {[0, 1, 2, 3].map((item) => (
@@ -115,8 +137,8 @@ export default function AdminHome() {
           <Stat label="Active users" value={data.activeUsers} hint={`${data.totalUsers} accounts in total`} icon={Users} to="/users" />
           <Stat
             label="Last backup"
-            value={data.lastBackupAt ? 'Done' : 'None'}
-            hint={data.lastBackupAt ? formatDateTime(data.lastBackupAt) : 'No snapshot written yet'}
+            value={data.backupHealth?.error ? 'Failed' : data.backupHealth?.stale ? 'Stale' : data.lastBackupAt ? 'Verified' : 'None'}
+            hint={data.backupHealth?.lastOkAt ? formatDateTime(data.backupHealth.lastOkAt) : 'No verified snapshot yet'}
             icon={DatabaseBackup}
             to="/settings"
             accent
