@@ -54,6 +54,19 @@ const SIGNATURE_COLUMNS = {
   rightOffsetMm: 78,
 }
 
+/**
+ * The Evaluation of Facts item for one LC. A barangay may amend the zoning
+ * ordinance item that applies to it, so its override wins over the
+ * classification-wide citation. Resolving here keeps the printed text and the
+ * print dialog's warning reading the same value.
+ */
+export function lcEvaluationCitation(record) {
+  const barangayCitation = String(record?.barangay_citation ?? '').trim()
+  if (barangayCitation) return barangayCitation
+  const classificationCitation = String(record?.classification_citation ?? '').trim()
+  return classificationCitation || null
+}
+
 /* ------------------------------------------------------------------ fonts -- */
 
 const SYSTEM_FONTS = {
@@ -678,6 +691,7 @@ function drawSignatures(sheetRef, slots) {
 function renderLc(doc, record, options) {
   const page = options.page
   const view = sheet(doc, page)
+  const evaluationCitation = lcEvaluationCitation(record)
   const letterBottom = drawLetterhead(doc, 'lc', page, view, options.letterheadPath)
   view.y = Math.max(page.margin.top, letterBottom + 2) * MM
 
@@ -809,9 +823,7 @@ function renderLc(doc, record, options) {
               bold: true,
               size: 9,
             },
-            ...(record.classification_citation
-              ? [{ text: record.classification_citation, bold: true, size: 9 }]
-              : []),
+            ...(evaluationCitation ? [{ text: evaluationCitation, bold: true, size: 9 }] : []),
           ],
         },
       ],
@@ -1178,9 +1190,9 @@ export function certificateDocumentIssues(module, record) {
   if (module === 'lc' && !record.decision) {
     blockers.push('Set the LC Decision (Granted or Denied) before printing the full certificate.')
   }
-  if (module === 'lc' && !record.classification_citation) {
+  if (module === 'lc' && !lcEvaluationCitation(record)) {
     warnings.push(
-      `The ${record.classification_name || 'selected'} classification has no Evaluation of Facts citation yet. Add it in Settings → Classifications.`,
+      `The ${record.classification_name || 'selected'} classification has no Evaluation of Facts citation yet. Add it in Settings → Classifications, or set one for this barangay.`,
     )
   }
   if (module === 'lc') {

@@ -79,6 +79,14 @@ const recordWorkspace = [
 
 const adminWorkspace = [{ to: '/admin', label: 'Admin home', icon: LayoutDashboard, end: true }]
 
+// Monitoring never opens the full registries: it reads approved records here.
+const registryWorkspace = [
+  { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
+  { to: '/registry', label: 'Monitoring Registry', icon: ClipboardList },
+  { to: '/monitoring', label: 'Inspections', icon: ClipboardCheck },
+  { to: '/reports', label: 'Reports', icon: BarChart3 },
+]
+
 function SidebarContent({ onNavigate, onChangePassword, collapsed = false, onToggleCollapse }) {
   const { user, logout, logoutEverywhere } = useAuth()
   const navigate = useNavigate()
@@ -118,13 +126,15 @@ function SidebarContent({ onNavigate, onChangePassword, collapsed = false, onTog
     TEXT_SIZES.findIndex((item) => item.value === textSize),
   )
   const nextTextSize = TEXT_SIZES[(textSizeIndex + 1) % TEXT_SIZES.length]
-  const workspace = user?.permissions?.canViewRecords
+  const workspace = user?.permissions?.canViewRegistries
     ? recordWorkspace.filter(
         (item) =>
           (item.to !== '/signatories' || user?.permissions?.canTunePrintLayout) &&
           (item.to !== '/monitoring' || user?.permissions?.canViewMonitoring),
       )
-    : adminWorkspace
+    : user?.permissions?.canViewMonitoringRegistry
+      ? registryWorkspace
+      : adminWorkspace
   const itemProps = (label) => (collapsed ? { title: label, 'aria-label': label } : {})
   const hasAdminLinks = Boolean(
     user?.permissions?.canManageUsers || user?.permissions?.canViewAdminAudit || user?.permissions?.canAccessSettings,
@@ -167,7 +177,7 @@ function SidebarContent({ onNavigate, onChangePassword, collapsed = false, onTog
       <nav className={cx('flex-1 overflow-y-auto px-2', collapsed && 'pt-1')} aria-label="Main">
         {collapsed ? null : (
           <form
-            className="relative mb-3 px-1"
+            className={cx('relative mb-3 px-1', !user?.permissions?.canViewRegistries && 'hidden')}
             onSubmit={(event) => {
               event.preventDefault()
               if (!query.trim()) return

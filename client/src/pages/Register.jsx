@@ -132,6 +132,13 @@ export default function Register() {
                 </option>
               ))}
             </Select>
+            {form.role === 'monitoring' ? (
+              <p className="mt-1.5 text-[12.5px] text-[var(--ink-3)]">
+                Monitoring is view and reports only: it reads approved records through the Monitoring Registry and
+                never encodes, imports or edits a clearance, permit or certificate. Inspections are entered by the
+                Encoder or the Zoning Administrator.
+              </p>
+            ) : null}
           </Field>
         ) : null}
         <Field label="Username" htmlFor="username" required error={errors.username} hint="Used to sign in. No spaces.">

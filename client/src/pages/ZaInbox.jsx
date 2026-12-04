@@ -5,7 +5,7 @@ import { api } from '../lib/api.js'
 import { useToast } from '../lib/toast.jsx'
 import { Alert, Badge, Button, PageHeader, SectionCard, SkeletonBlock } from '../components/ui.jsx'
 import { MODULES } from '../modules.js'
-import { formatDateTime } from '../lib/format.js'
+import { formatDate, formatDateTime } from '../lib/format.js'
 
 const recordLink = (module, id) => `/${module}/${id}`
 
@@ -145,6 +145,12 @@ export default function ZaInbox() {
             <Stat label="Reprints (30 days)" value={data.counts.reprints} hint="Copies printed after the first" />
             <Stat label="Stale drafts" value={data.counts.staleDrafts} hint="Drafts untouched for 7 days" />
             <Stat
+              label="Overdue services"
+              value={data.counts.overdueServices || 0}
+              hint="Past the ARTA due date, drafts included"
+              alert={(data.counts.overdueServices || 0) > 0}
+            />
+            <Stat
               label="Consistency notes"
               value={data.counts.consistency}
               hint="Mismatches worth checking"
@@ -235,6 +241,39 @@ export default function ZaInbox() {
               )}
             </SectionCard>
           </div>
+
+          <SectionCard
+            className="mt-4"
+            title="Overdue services (ARTA)"
+            description="Applications past their published processing time. A draft counts: what ARTA measures is the time from receipt, not from encoding."
+          >
+            {!data.overdueServices?.length ? (
+              <p className="text-[13px] text-[var(--ink-3)]">No application is past its due date.</p>
+            ) : (
+              <ul className="divide-y divide-[var(--border)]">
+                {data.overdueServices.map((row) => (
+                  <li key={`${row.module}-${row.id}`} className="flex flex-wrap items-center justify-between gap-3 py-2 first:pt-0 last:pb-0">
+                    <div className="min-w-0">
+                      <Link
+                        to={recordLink(row.module, row.id)}
+                        className="text-[13px] font-medium text-[var(--accent)] hover:underline"
+                      >
+                        {row.doc_no || `${MODULES[row.module]?.short} #${row.id}`}
+                      </Link>
+                      <p className="truncate text-[12px] text-[var(--ink-3)]">
+                        {MODULES[row.module]?.short} · {row.owner || '—'}
+                        {row.status === 'draft' ? ' · draft' : ''}
+                      </p>
+                    </div>
+                    <span className="shrink-0 text-[12px] tabular-nums text-[var(--warn)]">
+                      Due {formatDate(row.due_date) || row.due_date} · {row.daysLate} working day
+                      {row.daysLate === 1 ? '' : 's'} late
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </SectionCard>
 
           <SectionCard
             className="mt-4"

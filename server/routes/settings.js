@@ -1,8 +1,16 @@
 import express from 'express'
 import { db, getSetting, setSetting, tx, barangayLabel } from '../db.js'
 import { config } from '../config.js'
-import { requireAuth, requireRecordAccess, requireRole } from '../auth.js'
+import { requireAuth, requirePermission, requireRole } from '../auth.js'
 import { createBarangay, listBarangays, updateBarangay } from '../barangays.js'
+import {
+  createHoliday,
+  deleteHoliday,
+  getServiceTargets,
+  listHolidays,
+  recalculateDueDates,
+  saveServiceTargets,
+} from '../serviceCalendar.js'
 import { recordAudit } from '../audit.js'
 import { HttpError, nowIso, parseId, wrap } from '../util.js'
 
@@ -34,7 +42,7 @@ router.get(
 router.post(
   '/barangays',
   requireAuth,
-  requireRecordAccess,
+  requirePermission('canWriteBarangays'),
   wrap(async (req, res) => {
     const result = createBarangay({ ...req.body, userId: req.user.id })
     res.status(result.created ? 201 : 200).json(result)
@@ -44,7 +52,7 @@ router.post(
 router.put(
   '/barangays/:id',
   requireAuth,
-  requireRecordAccess,
+  requirePermission('canWriteBarangays'),
   wrap(async (req, res) => {
     const result = updateBarangay({
       id: parseId(req.params.id),
@@ -164,6 +172,12 @@ router.post(
         .run(target.id, nowIso(), source.id)
       counts.lc = Number(lc.changes)
       counts.zc = Number(zc.changes)
+      // Citation overrides follow the records; an override already on the
+      // target barangay wins, since the two cannot both apply after the merge.
+      db.prepare(
+        'UPDATE OR IGNORE classification_barangay_citations SET barangay_id = ? WHERE barangay_id = ?',
+      ).run(target.id, source.id)
+      db.prepare('DELETE FROM classification_barangay_citations WHERE barangay_id = ?').run(source.id)
       db.prepare('DELETE FROM barangays WHERE id = ?').run(source.id)
       recordAudit({
         entityType: 'system',
@@ -253,6 +267,130 @@ router.patch(
     db.prepare(`UPDATE classifications SET ${updates.join(', ')} WHERE id = ?`).run(...values)
     const row = db.prepare('SELECT id, name, active, citation FROM classifications WHERE id = ?').get(id)
     res.json({ classification: { ...row, active: Boolean(row.active) } })
+  }),
+)
+
+function classificationBarangayCitations(classificationId) {
+  return db
+    .prepare(
+      `SELECT cbc.barangay_id, b.number AS barangay_number, b.name AS barangay_name,
+              cbc.citation, cbc.updated_at
+         FROM classification_barangay_citations cbc
+         JOIN barangays b ON b.id = cbc.barangay_id
+        WHERE cbc.classification_id = ?
+        ORDER BY b.number, b.name COLLATE NOCASE`,
+    )
+    .all(classificationId)
+    .map((row) => ({ ...row, barangay_id: Number(row.barangay_id) }))
+}
+
+/* ------------------------------------------- Evaluation citation by barangay -- */
+
+router.get(
+  '/classifications/:id/citations',
+  requireAuth,
+  requireRole('admin', 'za'),
+  wrap(async (req, res) => {
+    const id = parseId(req.params.id)
+    const classification = db.prepare('SELECT id, name FROM classifications WHERE id = ?').get(id)
+    if (!classification) throw new HttpError(404, 'Classification not found.')
+    res.json({ classification, citations: classificationBarangayCitations(id) })
+  }),
+)
+
+router.put(
+  '/classifications/:id/citations/:barangayId',
+  requireAuth,
+  requireRole('admin', 'za'),
+  wrap(async (req, res) => {
+    const id = parseId(req.params.id)
+    const barangayId = parseId(req.params.barangayId)
+    const classification = db.prepare('SELECT id, name FROM classifications WHERE id = ?').get(id)
+    if (!classification) throw new HttpError(404, 'Classification not found.')
+    const barangay = db.prepare('SELECT id, number, name FROM barangays WHERE id = ?').get(barangayId)
+    if (!barangay) throw new HttpError(404, 'Barangay not found.')
+    const citation = String(req.body?.citation ?? '').trim().slice(0, 2000)
+    const existing = db
+      .prepare(
+        'SELECT citation FROM classification_barangay_citations WHERE classification_id = ? AND barangay_id = ?',
+      )
+      .get(id, barangayId)
+    const label = barangayLabel(barangay)
+    tx(() => {
+      if (!citation) {
+        db.prepare(
+          'DELETE FROM classification_barangay_citations WHERE classification_id = ? AND barangay_id = ?',
+        ).run(id, barangayId)
+      } else {
+        const now = nowIso()
+        db.prepare(
+          `INSERT INTO classification_barangay_citations
+             (classification_id, barangay_id, citation, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(classification_id, barangay_id)
+           DO UPDATE SET citation = excluded.citation, updated_at = excluded.updated_at`,
+        ).run(id, barangayId, citation, now, now)
+      }
+      recordAudit({
+        entityType: 'system',
+        entityId: id,
+        action: citation ? 'classification_barangay_citation' : 'classification_barangay_citation_remove',
+        field: 'citation',
+        oldValue: existing?.citation ?? null,
+        newValue: citation ? `${label}: ${citation}` : `${label}: removed`,
+        userId: req.user.id,
+      })
+    })
+    res.json({
+      classification,
+      citations: classificationBarangayCitations(id),
+    })
+  }),
+)
+
+/* ------------------------------------------------- ARTA service calendar -- */
+
+router.get(
+  '/service/calendar',
+  requireAuth,
+  wrap(async (req, res) => {
+    res.json({ targets: getServiceTargets(), holidays: listHolidays() })
+  }),
+)
+
+router.put(
+  '/service/targets',
+  requireAuth,
+  requireRole('admin', 'za'),
+  wrap(async (req, res) => {
+    res.json({ targets: saveServiceTargets(req.body || {}, req.user) })
+  }),
+)
+
+router.post(
+  '/service/holidays',
+  requireAuth,
+  requireRole('admin', 'za'),
+  wrap(async (req, res) => {
+    res.status(201).json(createHoliday(req.body || {}, req.user))
+  }),
+)
+
+router.delete(
+  '/service/holidays/:id',
+  requireAuth,
+  requireRole('admin', 'za'),
+  wrap(async (req, res) => {
+    res.json(deleteHoliday(req.params.id, req.user))
+  }),
+)
+
+router.post(
+  '/service/recalculate',
+  requireAuth,
+  requireRole('admin', 'za'),
+  wrap(async (req, res) => {
+    res.json(recalculateDueDates(req.user))
   }),
 )
 

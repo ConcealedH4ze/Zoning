@@ -3,6 +3,7 @@ import { expect, request as apiRequest, test } from '@playwright/test'
 const apiBase = 'http://127.0.0.1:8099'
 const PASSWORD = 'E2ePassword123!'
 let recordId = null
+let inspectionId = null
 
 test.describe.configure({ mode: 'serial' })
 
@@ -99,6 +100,28 @@ test.beforeAll(async () => {
   expect(decided.ok(), await decided.text()).toBeTruthy()
   await za.dispose()
 
+  // Inspections are entered by the Encoder, who picks the Monitoring inspector.
+  const inspectors = await (await encoder.get('/api/monitoring/inspectors')).json()
+  const inspector = inspectors.inspectors.find((entry) => entry.name === 'Monitoring Inspector')
+  expect(inspector, JSON.stringify(inspectors)).toBeTruthy()
+  const inspection = await encoder.post('/api/monitoring', {
+    data: {
+      business_name: 'E2E Hardware Store',
+      inspection_date: '2026-01-10',
+      business_owner: 'E2E Owner',
+      barangay_id: (await barangay.json()).barangay.id,
+      lot_no: 'LOT-E2E',
+      decision: 'Non-compliant',
+      source_module: 'lc',
+      source_record_id: recordId,
+      inspector_id: inspector.id,
+      follow_up_status: 'for_follow_up',
+      follow_up_date: '2026-01-20',
+    },
+  })
+  expect(inspection.status(), await inspection.text()).toBe(201)
+  inspectionId = (await inspection.json()).record.id
+
   await encoder.dispose()
   await api.dispose()
 })
@@ -183,41 +206,29 @@ test('the administrator sees a verified backup with its mirror copy', async ({ p
   await api.dispose()
 })
 
-test('monitoring staff links an LC, tracks an overdue follow-up, and marks it resolved', async ({ page }) => {
+test('monitoring staff reads approved records and inspections without editing', async ({ page }) => {
   await login(page, 'e2e_monitoring')
+
+  // Monitoring lands on the approved-registry dashboard, not the encoder workspace.
+  await expect(page.getByText('Dashboard', { exact: true }).first()).toBeVisible()
+
+  // The full LC workspace is closed; its URLs land on the Monitoring Registry.
   await page.goto(`/lc/${recordId}`)
-  // Monitoring observes the clearance but has no way into the editor.
+  await page.waitForURL(/\/registry$/)
+  await expect(page.getByText('Approved records', { exact: true })).toBeVisible()
+
+  // Inspections are entered by the Encoder; Monitoring reads them read-only.
+  await page.goto(`/monitoring/${inspectionId}`)
+  await expect(page.getByText('E2E Hardware Store').first()).toBeVisible()
   await expect(page.getByRole('button', { name: /^(Edit|Continue draft|Edit submission)$/ })).toHaveCount(0)
-  await page.getByRole('button', { name: 'Actions' }).click()
-  await page.getByRole('menuitem', { name: /Monitor this record/i }).click()
-  await page.waitForURL(/\/monitoring\/new\?source=lc&id=/)
+  await expect(page.getByRole('button', { name: 'Save follow-up' })).toHaveCount(0)
 
-  // Linked LC prefills owner and shows the linked badge
-  await expect(page.locator('#business_owner')).toHaveValue('E2E Owner')
-  await expect(page.getByText('LC LC-E2E-0001')).toBeVisible()
-
-  await page.locator('#business_name').fill('E2E Hardware Store')
-  await page.locator('#inspection_date').fill('2026-01-10')
-  await page.locator('#decision').getByText('Non-compliant', { exact: true }).click()
-  await page.locator('#follow_up_status').selectOption('for_follow_up')
-  await page.locator('#follow_up_date').fill('2026-01-20')
-  await page.getByRole('button', { name: 'Done' }).click()
-  await page.waitForURL(/\/monitoring\/\d+$/)
-
-  // Visible in the Overdue view
+  // The overdue follow-up is visible in the read-only list.
   await page.goto('/monitoring?view=overdue')
   await expect(page.getByRole('link', { name: 'E2E Hardware Store' })).toBeVisible()
-  await page.getByRole('link', { name: 'E2E Hardware Store' }).click()
-  await page.waitForURL(/\/monitoring\/\d+$/)
 
-  // Mark Resolved inline on the detail page
-  await expect(page.getByText('Overdue', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'Actions' }).click()
-  const excelDownload = page.waitForEvent('download')
-  await page.getByRole('menuitem', { name: /Export to Excel/i }).click()
-  expect((await excelDownload).suggestedFilename()).toMatch(/\.xlsx$/i)
-  await page.locator('#detail_follow_up_status').selectOption('resolved')
-  await page.locator('#detail_follow_up_date').fill('2026-02-01')
-  await page.getByRole('button', { name: 'Save follow-up' }).click()
-  await expect(page.getByText('Resolved', { exact: true }).first()).toBeVisible()
+  // Reports show the approved registry summary, without collections.
+  await page.goto('/reports')
+  await expect(page.getByText('Reports', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText(/collections/i)).toHaveCount(0)
 })

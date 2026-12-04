@@ -4,7 +4,9 @@ import { requireAuth, requireRecordAccess, requireRole } from '../auth.js'
 import { recordAudit } from '../audit.js'
 import { listIssues } from '../review.js'
 import { RESOLVED_CHECKS_KEY, checkKey, loadResolvedCheckKeys, openChecks } from '../checks.js'
-import { HttpError, nowIso, wrap } from '../util.js'
+import { holidaysForEngine } from '../serviceCalendar.js'
+import { workingDaysBetween } from '../../shared/serviceClock.js'
+import { HttpError, localDateIso, nowIso, wrap } from '../util.js'
 
 const router = express.Router()
 router.use(requireAuth, requireRecordAccess, requireRole('za'))
@@ -64,6 +66,45 @@ router.get(
       )
       .all(staleBefore, staleBefore, staleBefore)
 
+    // Applications past their ARTA due date. Drafts are included on purpose:
+    // an application received ten working days ago that is still unfinished is
+    // exactly what the service clock exists to surface.
+    const today = localDateIso()
+    const holidays = holidaysForEngine()
+    const overdueServices = db
+      .prepare(
+        `SELECT 'lc' AS module, id, doc_no, owner_name AS owner, date_received, due_date, service_type, status
+           FROM locational_clearances
+          WHERE deleted_at IS NULL AND released_date IS NULL AND due_date IS NOT NULL AND due_date < ?
+         UNION ALL
+         SELECT 'op', id, doc_no, owner_name, date_received, due_date, service_type, status
+           FROM occupancy_permits
+          WHERE deleted_at IS NULL AND released_date IS NULL AND due_date IS NOT NULL AND due_date < ?
+         UNION ALL
+         SELECT 'zc', id, doc_no, registered_owner, date_received, due_date, service_type, status
+           FROM zoning_certificates
+          WHERE deleted_at IS NULL AND released_date IS NULL AND due_date IS NOT NULL AND due_date < ?
+         ORDER BY due_date ASC, id ASC LIMIT 20`,
+      )
+      .all(today, today, today)
+      .map((row) => ({
+        ...row,
+        daysLate: Math.max(0, workingDaysBetween(row.due_date, today, holidays) || 0),
+      }))
+    const overdueServiceCount =
+      count(
+        'SELECT COUNT(*) AS n FROM locational_clearances WHERE deleted_at IS NULL AND released_date IS NULL AND due_date IS NOT NULL AND due_date < ?',
+        today,
+      ) +
+      count(
+        'SELECT COUNT(*) AS n FROM occupancy_permits WHERE deleted_at IS NULL AND released_date IS NULL AND due_date IS NOT NULL AND due_date < ?',
+        today,
+      ) +
+      count(
+        'SELECT COUNT(*) AS n FROM zoning_certificates WHERE deleted_at IS NULL AND released_date IS NULL AND due_date IS NOT NULL AND due_date < ?',
+        today,
+      )
+
     const reprints = db
       .prepare(
         `SELECT p.id, p.module, p.record_id, p.printed_at, p.reason, u.name AS printed_by
@@ -95,6 +136,7 @@ router.get(
       )
 
     const counts = {
+      overdueServices: overdueServiceCount,
       awaitingDecision: count(
         "SELECT COUNT(*) AS n FROM locational_clearances WHERE deleted_at IS NULL AND status = 'complete' AND (decision IS NULL OR TRIM(decision) = '')",
       ),
@@ -122,12 +164,18 @@ router.get(
 
     res.json({
       counts,
-      totalActionable: counts.awaitingDecision + counts.awaitingApproval + counts.reviewOpen + counts.consistency,
+      totalActionable:
+        counts.overdueServices +
+        counts.awaitingDecision +
+        counts.awaitingApproval +
+        counts.reviewOpen +
+        counts.consistency,
       awaitingDecision,
       awaitingApproval,
       review: review.items,
       reprints,
       staleDrafts,
+      overdueServices,
       checks: unresolvedChecks.slice(0, 20),
     })
   }),

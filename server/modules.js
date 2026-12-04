@@ -13,6 +13,8 @@ import { recordAudit } from './audit.js'
 import { duplicateOrWarnings, paymentsFor, reconcilePayments } from './payments.js'
 import { HttpError, likeTerm, localDateIso, normalizeDocNo, nowIso } from './util.js'
 import { parseDocNumber } from './numbering.js'
+import { parseIsoDate } from '../shared/serviceClock.js'
+import { getServiceTargets, holidaysForEngine, serviceSummary, syncDueDate } from './serviceCalendar.js'
 import { serializeLcConditions } from '../shared/lcConditions.js'
 import {
   FOLLOW_UP_STATUSES,
@@ -113,6 +115,21 @@ const ZA_FIELD_LABELS = {
 
 export const zaOnlyFieldsFor = (key) => ZA_ONLY_FIELDS[key] || []
 const isZa = (user) => user?.role === 'za'
+
+/** Non-blocking reminders while the ARTA clock is only half set up. */
+function serviceClockWarnings(record) {
+  const warnings = []
+  if (record.service_type && !record.date_received) {
+    warnings.push('The service clock needs the date of receipt before it can count working days.')
+  }
+  if (!record.service_type && record.date_received) {
+    warnings.push(
+      'Choose the type of transaction (simple, complex or highly technical) so the ARTA clock can start.',
+    )
+  }
+  return warnings
+}
+
 const zaText = (value) => (value === null || value === undefined ? '' : String(value))
 const zaDefault = () => null
 
@@ -152,6 +169,7 @@ export const MODULES = {
     columns: [
       'doc_date',
       'date_received',
+      'service_type',
       'doc_no',
       'owner_name',
       'applicant_address',
@@ -179,10 +197,14 @@ export const MODULES = {
     fromSql: `FROM locational_clearances r
       LEFT JOIN barangays b ON b.id = r.barangay_id
       LEFT JOIN classifications c ON c.id = r.classification_id
+      LEFT JOIN classification_barangay_citations cbc
+        ON cbc.classification_id = r.classification_id AND cbc.barangay_id = r.barangay_id
       LEFT JOIN users clearance_au ON clearance_au.id = r.clearance_approved_by
+      LEFT JOIN users released_au ON released_au.id = r.released_by
       ${auditJoins}`,
     selectSql: `SELECT r.*, b.number AS brgy_no, b.name AS brgy_name, c.name AS classification_name, c.citation AS classification_citation,
-      clearance_au.name AS clearance_approved_by_name,
+      cbc.citation AS barangay_citation,
+      clearance_au.name AS clearance_approved_by_name, released_au.name AS released_by_name,
       (SELECT COUNT(*) FROM occupancy_permits o
         WHERE o.lc_id = r.id AND o.deleted_at IS NULL AND o.status = 'complete') AS op_count,
       ${auditSelect}`,
@@ -191,6 +213,7 @@ export const MODULES = {
       classification_id: 'r.classification_id',
       decision: 'r.decision',
       barangay_id: 'r.barangay_id',
+      service_type: 'r.service_type',
       import_batch_id: 'r.import_batch_id',
     },
     sortColumns: {
@@ -207,6 +230,9 @@ export const MODULES = {
       gross_area: 'r.gross_area',
       amount: 'r.amount_paid',
       decision: 'r.decision',
+      received: 'r.date_received',
+      due: 'r.due_date',
+      released: 'r.released_date',
       updated: 'r.updated_at',
     },
     defaultSort: 'doc_no',
@@ -245,6 +271,7 @@ export const MODULES = {
     },
     warn(record) {
       const warnings = []
+      warnings.push(...serviceClockWarnings(record))
       const landArea = Number(record.land_area)
       const hasLandArea = record.land_area !== null && record.land_area !== undefined && landArea > 0
       if (record.building_coverage !== null && hasLandArea && Number(record.building_coverage) > landArea) {
@@ -287,6 +314,10 @@ export const MODULES = {
       { key: 'remarks', label: 'Remarks (Zoning Admin / OR use only)', type: 'text' },
       { key: 'inspection_remarks', label: 'Inspection Remarks', type: 'text' },
       { key: 'date_received', label: 'Date of Receipt', type: 'date' },
+      { key: 'service_type', label: 'Service type', type: 'text' },
+      { key: 'due_date', label: 'Due date', type: 'date' },
+      { key: 'released_date', label: 'Date released', type: 'date' },
+      { key: 'released_by_name', label: 'Released by', type: 'text' },
       ...auditExportColumns,
     ],
     importFields: [
@@ -344,6 +375,8 @@ export const MODULES = {
     columns: [
       'doc_no',
       'date_issued',
+      'date_received',
+      'service_type',
       'owner_name',
       'lc_id',
       'manual_override',
@@ -359,10 +392,13 @@ export const MODULES = {
     fromSql: `FROM occupancy_permits r
       LEFT JOIN locational_clearances lc ON lc.id = r.lc_id
       LEFT JOIN users approval_au ON approval_au.id = r.approved_by
+      LEFT JOIN users released_au ON released_au.id = r.released_by
       ${auditJoins}`,
-    selectSql: `SELECT r.*, lc.doc_no AS linked_lc_doc_no, approval_au.name AS approval_by_name, ${auditSelect}`,
+    selectSql: `SELECT r.*, lc.doc_no AS linked_lc_doc_no, approval_au.name AS approval_by_name,
+      released_au.name AS released_by_name, ${auditSelect}`,
     searchColumns: ['r.doc_no', 'r.owner_name', 'r.lc_no', 'r.or_no'],
     filterColumns: {
+      service_type: 'r.service_type',
       import_batch_id: 'r.import_batch_id',
     },
     sortColumns: {
@@ -370,6 +406,9 @@ export const MODULES = {
       doc_no: 'r.doc_no',
       owner: 'r.owner_name',
       amount: 'r.amount_paid',
+      received: 'r.date_received',
+      due: 'r.due_date',
+      released: 'r.released_date',
       updated: 'r.updated_at',
     },
     defaultSort: 'doc_no',
@@ -418,6 +457,7 @@ export const MODULES = {
     },
     warn(record) {
       const warnings = []
+      warnings.push(...serviceClockWarnings(record))
       if (record.lc_id) {
         const problem = lcLinkProblem(lcById(record.lc_id), record.date_issued)
         if (problem) warnings.push(problem)
@@ -440,6 +480,11 @@ export const MODULES = {
       { key: 'or_date', label: 'Date', type: 'date' },
       { key: 'amount_paid', label: 'Amount Paid', type: 'number' },
       { key: 'za_comment', label: 'ZA Comment', type: 'text' },
+      { key: 'date_received', label: 'Date of Receipt', type: 'date' },
+      { key: 'service_type', label: 'Service type', type: 'text' },
+      { key: 'due_date', label: 'Due date', type: 'date' },
+      { key: 'released_date', label: 'Date released', type: 'date' },
+      { key: 'released_by_name', label: 'Released by', type: 'text' },
       ...auditExportColumns,
     ],
     importFields: [
@@ -497,6 +542,8 @@ export const MODULES = {
     columns: [
       'doc_no',
       'registered_owner',
+      'date_received',
+      'service_type',
       'lot_no',
       'oct_tct_td_no',
       'total_area',
@@ -558,13 +605,15 @@ export const MODULES = {
       LEFT JOIN barangays b ON b.id = r.barangay_id
       LEFT JOIN classifications c ON c.id = r.existing_classification_id
       LEFT JOIN users approval_au ON approval_au.id = r.approved_by
+      LEFT JOIN users released_au ON released_au.id = r.released_by
       ${auditJoins}`,
     selectSql: `SELECT r.*, b.number AS brgy_no, b.name AS brgy_name, c.name AS classification_name, c.citation AS classification_citation,
-      approval_au.name AS approval_by_name, ${auditSelect}`,
+      approval_au.name AS approval_by_name, released_au.name AS released_by_name, ${auditSelect}`,
     searchColumns: ['r.doc_no', 'r.registered_owner', 'r.lot_no', 'r.oct_tct_td_no', 'r.or_no', 'r.project_type', 'r.lc_no', 'b.name', 'b.number'],
     filterColumns: {
       classification_id: 'r.existing_classification_id',
       barangay_id: 'r.barangay_id',
+      service_type: 'r.service_type',
       import_batch_id: 'r.import_batch_id',
     },
     sortColumns: {
@@ -578,6 +627,9 @@ export const MODULES = {
       area: 'r.total_area',
       classify_area: 'r.area_to_classify',
       amount: 'r.amount_paid',
+      received: 'r.date_received',
+      due: 'r.due_date',
+      released: 'r.released_date',
       updated: 'r.updated_at',
     },
     defaultSort: 'doc_no',
@@ -593,6 +645,7 @@ export const MODULES = {
     },
     warn(record) {
       const warnings = []
+      warnings.push(...serviceClockWarnings(record))
       const sum = (record.areas || []).reduce((total, area) => total + Number(area.area || 0), 0)
       const totalArea = Number(record.total_area || 0)
       const hasTarget = record.area_to_classify !== null && record.area_to_classify !== undefined
@@ -633,6 +686,11 @@ export const MODULES = {
       { key: 'project_type', label: 'Project Description (certificate)', type: 'text' },
       { key: 'lc_no', label: 'Locational Clearance No. (certificate)', type: 'text' },
       { key: 'lc_approval_date', label: 'LC Date of Issue (certificate)', type: 'date' },
+      { key: 'date_received', label: 'Date of Receipt', type: 'date' },
+      { key: 'service_type', label: 'Service type', type: 'text' },
+      { key: 'due_date', label: 'Due date', type: 'date' },
+      { key: 'released_date', label: 'Date released', type: 'date' },
+      { key: 'released_by_name', label: 'Released by', type: 'text' },
       ...auditExportColumns,
     ],
     importFields: [
@@ -1158,6 +1216,7 @@ export function getRecord(key, id) {
   }
   record.payments = paymentsFor(key, id)
   record.payment_warnings = duplicateOrWarnings(key, id, record.payments)
+  record.service = serviceSummary(record)
   return record
 }
 
@@ -1326,6 +1385,38 @@ export function listRecords(key, params = {}, user = null) {
             `SELECT doc_no FROM ${mod.table} WHERE deleted_at IS NULL AND doc_no IS NOT NULL AND TRIM(doc_no) <> '' ORDER BY id DESC LIMIT 1`,
           )
           .get()
+  if (['lc', 'op', 'zc'].includes(mod.key) && rows.length) {
+    const ids = rows.map((row) => row.id)
+    const viewRows = db
+      .prepare(
+        `SELECT v.record_id, u.name AS viewer_name, v.viewed_at
+           FROM registry_views v
+           LEFT JOIN users u ON u.id = v.user_id
+          WHERE v.module = ? AND v.record_id IN (${ids.map(() => '?').join(', ')})
+          ORDER BY v.viewed_at DESC, v.id DESC`,
+      )
+      .all(mod.key, ...ids)
+    const latestByRecord = new Map()
+    for (const viewRow of viewRows) {
+      const recordId = Number(viewRow.record_id)
+      const existing = latestByRecord.get(recordId)
+      if (!existing) {
+        latestByRecord.set(recordId, {
+          viewer_name: viewRow.viewer_name || 'Monitoring user',
+          viewed_at: viewRow.viewed_at,
+          view_count: 1,
+        })
+      } else {
+        existing.view_count += 1
+      }
+    }
+    for (const row of rows) {
+      const info = latestByRecord.get(Number(row.id))
+      row.last_viewed_by_name = info?.viewer_name || null
+      row.last_viewed_at = info?.viewed_at || null
+      row.monitoring_view_count = info?.view_count || 0
+    }
+  }
   return {
     rows,
     total,
@@ -1636,6 +1727,7 @@ export function createRecord(key, input, user, options = {}) {
     if (mod.taxClassifications) saveTaxClassifications(recordId, data.tax_declaration_classifications)
     if (mod.taxDeclarations && data.tax_declarations !== undefined) saveTaxDeclarations(recordId, data.tax_declarations)
     if (mod.floors && data.building_floors !== undefined) saveBuildingFloors(recordId, data.building_floors)
+    syncDueDate(key, recordId, user)
     const action = options.action || 'create'
     recordAudit({
       entityType: key,
@@ -1719,6 +1811,7 @@ export function updateRecord(key, id, input, user) {
       completedAt: nextStatus === 'complete' ? existing.completed_at || nowIso() : null,
       completedBy: nextStatus === 'complete' ? existing.completed_by || user.id : null,
     })
+    syncDueDate(key, id, user)
 
     for (const change of changes) {
       recordAudit({
@@ -1857,6 +1950,7 @@ export function mergeRecord(key, id, input, user) {
       completedAt: nextStatus === 'complete' ? current.completed_at || nowIso() : null,
       completedBy: nextStatus === 'complete' ? current.completed_by || user.id : null,
     })
+    syncDueDate(key, id, user)
     for (const [field, change] of Object.entries(applied)) {
       recordAudit({
         entityType: key,
@@ -1936,6 +2030,122 @@ export function approveRecord(key, id, input, user) {
 }
 
 export const approveClearance = (id, input, user) => approveRecord('lc', id, input, user)
+
+/**
+ * Release a finished record at the counter. This is deliberately separate from
+ * a record edit: an approved record is locked for editing but must still be
+ * releasable, so `assertClearanceEditable` is never called here.
+ *
+ * `version` is optional: a release cannot overwrite another person's field
+ * edits, and a double click is already stopped by `already_released`.
+ */
+export function releaseRecord(key, id, input, user) {
+  const mod = MODULES[key]
+  if (!mod) throw new HttpError(404, 'Record type not found.')
+  const existing = getRecord(key, id)
+  if (!existing) throw new HttpError(404, `${mod.label} not found.`)
+  if (existing.status !== 'complete') {
+    throw new HttpError(422, `Complete the ${mod.label} before releasing it.`, { code: 'record_incomplete' })
+  }
+  if (existing.released_date) {
+    throw new HttpError(409, 'This record has already been released.', { code: 'already_released' })
+  }
+
+  const today = localDateIso()
+  let releasedDate = today
+  if (input?.released_date !== undefined && input?.released_date !== null && String(input.released_date).trim() !== '') {
+    if (!isZa(user)) {
+      throw new HttpError(403, 'Only the Zoning Administrator can enter a release date other than today.', {
+        code: 'forbidden',
+      })
+    }
+    releasedDate = String(input.released_date).trim()
+    const fieldErrors = {}
+    if (!parseIsoDate(releasedDate)) fieldErrors.released_date = 'Use a valid date.'
+    else if (releasedDate > today) fieldErrors.released_date = 'The release date cannot be in the future.'
+    else if (existing.date_received && releasedDate < existing.date_received) {
+      fieldErrors.released_date = 'The release date cannot be earlier than the date of receipt.'
+    } else {
+      const documentDate = key === 'lc' ? existing.doc_date : existing.date_issued
+      if (documentDate && releasedDate < documentDate) {
+        fieldErrors.released_date = 'The release date cannot be earlier than the document date.'
+      }
+    }
+    if (Object.keys(fieldErrors).length) {
+      throw new HttpError(422, 'Please check the release date.', { code: 'validation', fieldErrors })
+    }
+  }
+
+  return tx(() => {
+    const current = db
+      .prepare(`SELECT version, released_date FROM ${mod.table} WHERE id = ? AND deleted_at IS NULL`)
+      .get(id)
+    if (!current) throw new HttpError(404, `${mod.label} not found.`)
+    if (current.released_date) {
+      throw new HttpError(409, 'This record has already been released.', { code: 'already_released' })
+    }
+    if (input?.version !== undefined) assertVersion(input, current, existing)
+    const now = nowIso()
+    db.prepare(
+      `UPDATE ${mod.table}
+          SET released_date = ?, released_by = ?, version = version + 1,
+              updated_by = ?, updated_at = ?, editing_by = NULL, editing_at = NULL
+        WHERE id = ? AND deleted_at IS NULL`,
+    ).run(releasedDate, user.id, user.id, now, id)
+    recordAudit({
+      entityType: key,
+      entityId: id,
+      action: 'release',
+      field: 'released_date',
+      newValue: releasedDate,
+      userId: user.id,
+    })
+    return { record: getRecord(key, id) }
+  })
+}
+
+/** Undo a release by mistake. Zoning Administrator only, always with a reason. */
+export function unreleaseRecord(key, id, input, user) {
+  if (!isZa(user)) {
+    throw new HttpError(403, 'Only the Zoning Administrator can undo a release.', { code: 'forbidden' })
+  }
+  const mod = MODULES[key]
+  if (!mod) throw new HttpError(404, 'Record type not found.')
+  const existing = getRecord(key, id)
+  if (!existing) throw new HttpError(404, `${mod.label} not found.`)
+  const reason = String(input?.reason ?? '').trim().slice(0, 500)
+  if (!reason) {
+    throw new HttpError(422, 'Enter the reason for undoing the release.', {
+      code: 'validation',
+      fieldErrors: { reason: 'Required' },
+    })
+  }
+  if (!existing.released_date) {
+    throw new HttpError(422, 'This record has not been released.', { code: 'not_released' })
+  }
+  return tx(() => {
+    const current = db
+      .prepare(`SELECT version, released_date FROM ${mod.table} WHERE id = ? AND deleted_at IS NULL`)
+      .get(id)
+    if (!current) throw new HttpError(404, `${mod.label} not found.`)
+    if (input?.version !== undefined) assertVersion(input, current, existing)
+    db.prepare(
+      `UPDATE ${mod.table}
+          SET released_date = NULL, released_by = NULL, version = version + 1, updated_by = ?, updated_at = ?
+        WHERE id = ? AND deleted_at IS NULL`,
+    ).run(user.id, nowIso(), id)
+    recordAudit({
+      entityType: key,
+      entityId: id,
+      action: 'unrelease',
+      field: 'released_date',
+      oldValue: current.released_date,
+      newValue: reason,
+      userId: user.id,
+    })
+    return { record: getRecord(key, id) }
+  })
+}
 
 export function deleteRecord(key, id, user) {
   const mod = MODULES[key]

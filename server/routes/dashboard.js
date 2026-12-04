@@ -1,15 +1,27 @@
 import express from 'express'
 import { db } from '../db.js'
-import { requireAuth, requireRecordAccess } from '../auth.js'
+import { requireAuth, requireRecordData } from '../auth.js'
+import { registrySummary } from '../registry.js'
 import { localDateIso, wrap } from '../util.js'
 import { openChecks } from '../checks.js'
 
 const router = express.Router()
-router.use(requireAuth, requireRecordAccess)
+router.use(requireAuth, requireRecordData)
 
 router.get(
   '/',
   wrap(async (req, res) => {
+    // Monitoring sees approved records only: no drafts, no collections and no
+    // decision figures. Its dashboard is built from the registry summary.
+    if (!req.user.permissions?.canViewRegistries) {
+      res.json({
+        registryOnly: true,
+        month: localDateIso().slice(0, 7),
+        counts: registrySummary().totals,
+        registry: registrySummary(),
+      })
+      return
+    }
     const countOf = (table, status) =>
       Number(
         db

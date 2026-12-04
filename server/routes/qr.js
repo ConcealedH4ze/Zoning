@@ -11,15 +11,18 @@ router.use(requireAuth, requireRecordAccess)
 
 const MODULES = ['lc', 'zc', 'op', 'monitoring']
 
-function moduleOf(value) {
+function moduleOf(value, user = null) {
   if (!MODULES.includes(value)) throw new HttpError(404, 'Unknown record type.')
+  if (value === 'monitoring' && user && !user.permissions?.canViewMonitoring) {
+    throw new HttpError(403, 'You do not have permission to access monitoring records.')
+  }
   return value
 }
 
 router.get(
   '/:module/:id/image',
   wrap(async (req, res) => {
-    const module = moduleOf(req.params.module)
+    const module = moduleOf(req.params.module, req.user)
     const record = getRecord(module, parseId(req.params.id))
     if (!record) throw new HttpError(404, 'Record not found.')
     const token = activeToken(module, record.id)
@@ -32,7 +35,7 @@ router.get(
 router.get(
   '/:module/:id/history',
   wrap(async (req, res) => {
-    const module = moduleOf(req.params.module)
+    const module = moduleOf(req.params.module, req.user)
     const record = getRecord(module, parseId(req.params.id))
     if (!record) throw new HttpError(404, 'Record not found.')
     res.json({ tokens: tokensFor(module, record.id) })
@@ -112,6 +115,10 @@ router.get(
   '/bulk',
   wrap(async (req, res) => {
     const module = req.query.module && MODULES.includes(req.query.module) ? req.query.module : null
+    if (module === 'monitoring' && !req.user.permissions?.canViewMonitoring) {
+      throw new HttpError(403, 'You do not have permission to access monitoring records.')
+    }
+    const hideMonitoring = !module && !req.user.permissions?.canViewMonitoring
     const rows = db
       .prepare(
         `SELECT t.token, t.module, t.record_id,
@@ -121,7 +128,7 @@ router.get(
            LEFT JOIN occupancy_permits o ON t.module = 'op' AND o.id = t.record_id
            LEFT JOIN zoning_certificates z ON t.module = 'zc' AND z.id = t.record_id
            LEFT JOIN monitoring_records m ON t.module = 'monitoring' AND m.id = t.record_id
-          WHERE t.status = 'active' ${module ? 'AND t.module = ?' : ''}
+          WHERE t.status = 'active' ${module ? 'AND t.module = ?' : hideMonitoring ? "AND t.module <> 'monitoring'" : ''}
           ORDER BY t.module, doc_no`,
       )
       .all(...(module ? [module] : []))

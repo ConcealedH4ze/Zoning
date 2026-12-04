@@ -516,6 +516,12 @@ test('The report logs a place that was reclassified', async () => {
   assert.match(entry.barangay, /77/)
   assert.ok(report.body.reclassifications.count >= 1)
 
+  // The chart groups the year's changes by barangay.
+  const group = report.body.reclassifications.byBarangay.find((row) => row.label === entry.barangay)
+  assert.ok(group, 'the barangay group is present')
+  assert.ok(group.count >= 1)
+  assert.ok(group.places >= 1)
+
   // A change outside the selected year is counted, not shown.
   const otherYear = await za.get('/api/reports?year=2025')
   assert.equal(otherYear.status, 200, otherYear.text)

@@ -25,6 +25,7 @@ import checks from './routes/checks.js'
 import za from './routes/za.js'
 import qr from './routes/qr.js'
 import find from './routes/find.js'
+import registry from './routes/registry.js'
 import assets from './routes/assets.js'
 import exportsRoutes from './routes/exports.js'
 import { recordRoutes } from './routes/records.js'
@@ -112,11 +113,14 @@ app.use('/api/za', za)
 app.use('/api/qr', qr)
 app.use('/api/assets', assets)
 app.use('/api', exportsRoutes)
-app.use('/api', find)
+app.use('/api/registry', registry)
 app.use('/api/lc', recordRoutes('lc'))
 app.use('/api/op', recordRoutes('op'))
 app.use('/api/zc', recordRoutes('zc'))
 app.use('/api/monitoring', recordRoutes('monitoring'))
+// Mounted last because its router-level guard refuses Monitoring: every
+// /api/* request reaching it must already have been handled by the routers above.
+app.use('/api', find)
 
 app.get(
   '/q/:code',

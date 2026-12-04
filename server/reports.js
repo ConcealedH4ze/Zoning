@@ -8,6 +8,7 @@ import { db, barangayLabel } from './db.js'
 import { MODULES } from './modules.js'
 import { localDateIso } from './util.js'
 import { FOLLOW_UP_STATUS_LABELS, formatMonitoringConditionsText } from '../shared/monitoringConditions.js'
+import { buildArtaReport } from './arta.js'
 
 const MODULE_META = {
   lc: { table: 'locational_clearances', date: 'doc_date', owner: 'owner_name' },
@@ -360,10 +361,25 @@ export function reclassificationLog(year) {
 
   changes.sort((a, b) => b.to.date.localeCompare(a.to.date) || a.lot_no.localeCompare(b.lot_no))
   const inYear = changes.filter((change) => change.to.date.slice(0, 4) === String(year))
+
+  // The chart groups this year's changes by barangay, so it is built from the
+  // full set rather than the capped table rows.
+  const grouped = new Map()
+  for (const change of inYear) {
+    const entry = grouped.get(change.barangay) || { label: change.barangay, count: 0, places: new Set() }
+    entry.count += 1
+    entry.places.add(change.key)
+    grouped.set(change.barangay, entry)
+  }
+  const byBarangay = [...grouped.values()]
+    .map((entry) => ({ label: entry.label, count: entry.count, places: entry.places.size }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+
   return {
     count: inYear.length,
     allCount: changes.length,
     rows: inYear.slice(0, 100),
+    byBarangay,
     places: new Set(changes.map((change) => change.key)).size,
   }
 }
@@ -635,6 +651,7 @@ export function buildReport(yearInput) {
     monitoring: monitoringReport(year),
     pendingOp: pendingOp(year),
     receipts: receiptReconciliation(year),
+    arta: buildArtaReport(year),
     reconciliation: {
       yearTotal: grandTotal,
       undatedTotal: undated.total,

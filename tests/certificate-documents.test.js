@@ -5,6 +5,7 @@ import path from 'node:path'
 import { after, before, test } from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
+import { lcEvaluationCitation } from '../server/certificateDocuments.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const testDir = path.join(root, '.test-data', `certificates-${process.pid}-${Date.now()}`)
@@ -64,6 +65,10 @@ class Client {
 
   patch(endpoint, body) {
     return this.request(endpoint, { method: 'PATCH', body })
+  }
+
+  put(endpoint, body) {
+    return this.request(endpoint, { method: 'PUT', body })
   }
 }
 
@@ -424,4 +429,75 @@ test('only the ZA manages signatory terms', async () => {
   assert.equal(overview.status, 200, overview.text)
   const office = overview.body.offices.find((entry) => entry.key === 'zoning_officer')
   assert.equal(office.current.fullName, 'BOB M. SUCCESSOR')
+})
+
+test('a barangay citation overrides the classification citation on the LC', async () => {
+  assert.equal(
+    lcEvaluationCitation({ classification_citation: 'CITY WIDE', barangay_citation: 'BRGY 23 ITEM 4' }),
+    'BRGY 23 ITEM 4',
+  )
+  assert.equal(lcEvaluationCitation({ classification_citation: 'CITY WIDE' }), 'CITY WIDE')
+  assert.equal(lcEvaluationCitation({}), null)
+
+  const secondBarangay = await za.post('/api/barangays', { number: '24', name: 'Barangay Citation Test' })
+  assert.equal(secondBarangay.status, 201, secondBarangay.text)
+  const secondId = secondBarangay.body.barangay.id
+
+  // A classification with no city-wide citation: without an override the
+  // certificate warns and the printed item is blank.
+  const fresh = await za.post('/api/classifications', { name: 'Barangay Citation Zone' })
+  assert.equal(fresh.status, 201, fresh.text)
+  assert.equal(fresh.body.classification.citation, null)
+  const zoneId = fresh.body.classification.id
+
+  const first = await za.post('/api/lc', lcPayload({ doc_no: 'LC-2026-101', classification_id: zoneId }))
+  assert.equal(first.status, 201, first.text)
+  const firstPreview = await encoder.get(`/api/printing/lc/${first.body.record.id}/preview`)
+  assert.ok(
+    firstPreview.body.document.warnings.some((entry) => /Evaluation of Facts citation/i.test(entry)),
+    JSON.stringify(firstPreview.body.document.warnings),
+  )
+
+  const saved = await za.put(`/api/classifications/${zoneId}/citations/${secondId}`, {
+    citation: 'ANNEX “C” I. URBAN CORE A. Residential-1 Zone (RZ-1) ITEM 7, Barangay 24 only.',
+  })
+  assert.equal(saved.status, 200, saved.text)
+  assert.equal(saved.body.citations.length, 1)
+
+  const second = await za.post(
+    '/api/lc',
+    lcPayload({ doc_no: 'LC-2026-102', classification_id: zoneId, barangay_id: secondId }),
+  )
+  assert.equal(second.status, 201, second.text)
+  const secondPreview = await encoder.get(`/api/printing/lc/${second.body.record.id}/preview`)
+  assert.equal(
+    secondPreview.body.document.warnings.some((entry) => /Evaluation of Facts citation/i.test(entry)),
+    false,
+    JSON.stringify(secondPreview.body.document.warnings),
+  )
+  const pdf = await encoder.post(`/api/printing/lc/${second.body.record.id}/pdf`, { mode: 'document' })
+  assert.equal(pdf.status, 200, pdf.text)
+  assert.equal(pageCount(pdf.buffer), 1)
+
+  const record = await encoder.get(`/api/lc/${second.body.record.id}`)
+  assert.equal(record.status, 200, record.text)
+  assert.equal(
+    record.body.record.barangay_citation,
+    'ANNEX “C” I. URBAN CORE A. Residential-1 Zone (RZ-1) ITEM 7, Barangay 24 only.',
+  )
+
+  // The original barangay still warns: the override is per barangay.
+  const firstAgain = await encoder.get(`/api/printing/lc/${first.body.record.id}/preview`)
+  assert.ok(
+    firstAgain.body.document.warnings.some((entry) => /Evaluation of Facts citation/i.test(entry)),
+  )
+
+  const forbidden = await encoder.put(`/api/classifications/${zoneId}/citations/${secondId}`, {
+    citation: 'SHOULD NOT SAVE',
+  })
+  assert.equal(forbidden.status, 403, forbidden.text)
+
+  const cleared = await za.put(`/api/classifications/${zoneId}/citations/${secondId}`, { citation: '' })
+  assert.equal(cleared.status, 200, cleared.text)
+  assert.equal(cleared.body.citations.length, 0)
 })

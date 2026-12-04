@@ -5,7 +5,7 @@ import { snapshotTo, timestampForFile } from './snapshot.js'
 import { createBaseline, tableExists } from './schema.js'
 import { auditHash } from './auditHash.js'
 
-export const LATEST_VERSION = 30
+export const LATEST_VERSION = 33
 
 function queryVersion(db) {
   const row = db.prepare('SELECT COALESCE(MAX(version), 0) AS version FROM schema_version').get()
@@ -1130,6 +1130,83 @@ const migrateMonitoringFollowUp = {
   },
 }
 
+const migrateMonitoringViews = {
+  version: 31,
+  name: 'monitoring registry view receipts',
+  up(db) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS registry_views (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        module TEXT NOT NULL CHECK (module IN ('lc', 'op', 'zc')),
+        record_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        viewed_at TEXT NOT NULL,
+        UNIQUE(module, record_id, user_id)
+      );
+      CREATE INDEX IF NOT EXISTS registry_views_record
+        ON registry_views(module, record_id, viewed_at DESC, id DESC);
+    `)
+  },
+}
+
+export const migrateServiceClock = {
+  version: 32,
+  name: 'ARTA service clock: service type, receipt/due/release dates and holiday calendar',
+  up(db) {
+    for (const table of ['locational_clearances', 'occupancy_permits', 'zoning_certificates']) {
+      // LC already has date_received from migration 28; the helper is idempotent.
+      addColumnIfMissing(db, table, 'date_received', 'TEXT')
+      addColumnIfMissing(
+        db,
+        table,
+        'service_type',
+        "TEXT CHECK (service_type IN ('simple', 'complex', 'highly_technical'))",
+      )
+      addColumnIfMissing(db, table, 'due_date', 'TEXT')
+      addColumnIfMissing(db, table, 'released_date', 'TEXT')
+      addColumnIfMissing(db, table, 'released_by', 'INTEGER REFERENCES users(id)')
+    }
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS service_holidays (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        holiday_date TEXT NOT NULL,
+        recurs_annually INTEGER NOT NULL DEFAULT 0,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'regular' CHECK (kind IN ('regular', 'special', 'local')),
+        created_by INTEGER REFERENCES users(id),
+        created_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS service_holidays_unique
+        ON service_holidays (CASE WHEN recurs_annually = 1 THEN substr(holiday_date, 6) ELSE holiday_date END);
+      CREATE INDEX IF NOT EXISTS lc_service_due ON locational_clearances(due_date)
+        WHERE deleted_at IS NULL AND released_date IS NULL;
+      CREATE INDEX IF NOT EXISTS op_service_due ON occupancy_permits(due_date)
+        WHERE deleted_at IS NULL AND released_date IS NULL;
+      CREATE INDEX IF NOT EXISTS zc_service_due ON zoning_certificates(due_date)
+        WHERE deleted_at IS NULL AND released_date IS NULL;
+    `)
+  },
+}
+
+export const migrateBarangayCitations = {
+  version: 33,
+  name: 'Per-barangay Evaluation of Facts citations',
+  up(db) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS classification_barangay_citations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        classification_id INTEGER NOT NULL REFERENCES classifications(id) ON DELETE CASCADE,
+        barangay_id INTEGER NOT NULL REFERENCES barangays(id) ON DELETE CASCADE,
+        citation TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS classification_barangay_citations_unique
+        ON classification_barangay_citations (classification_id, barangay_id);
+    `)
+  },
+}
+
 const migrations = [
   {
     version: 1,
@@ -1167,6 +1244,9 @@ const migrations = [
   migrateClearanceReceiptAndOpZc,
   migrateLcGrossArea,
   migrateMonitoringFollowUp,
+  migrateMonitoringViews,
+  migrateServiceClock,
+  migrateBarangayCitations,
 ]
 
 function backupBeforeMigration(db, fromVersion) {

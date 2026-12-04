@@ -16,6 +16,7 @@ import ConflictDialog from '../components/ConflictDialog.jsx'
 import { ZaFieldLock, ZaFieldLockProvider, useZaFieldLock } from '../components/ZaFieldLock.jsx'
 import { AutosaveStatus, DraftBanner, REQUIRED_FINISHED_MESSAGE } from '../components/DraftStatus.jsx'
 import PaymentRows from '../components/PaymentRows.jsx'
+import ServiceClockSection from '../components/ServiceClockSection.jsx'
 
 const config = MODULES.op
 
@@ -23,6 +24,7 @@ const config = MODULES.op
 const LOCK_FIELDS = [
   'doc_no',
   'date_issued',
+  'date_received',
   'owner_name',
   'lc_id',
   'lc_no',
@@ -37,6 +39,8 @@ const LOCK_FIELDS = [
 const emptyForm = () => ({
   doc_no: '',
   date_issued: todayISO(),
+  date_received: '',
+  service_type: '',
   owner_name: '',
   lc_id: '',
   manual_override: false,
@@ -55,6 +59,8 @@ function toForm(record) {
   return {
     doc_no: record.doc_no || '',
     date_issued: record.date_issued || (record.status === 'draft' ? '' : todayISO()),
+    date_received: record.date_received || '',
+    service_type: record.service_type || '',
     owner_name: record.owner_name || '',
     lc_id: record.lc_id ? String(record.lc_id) : '',
     manual_override: Boolean(record.manual_override),
@@ -500,6 +506,15 @@ export default function OPForm({ embedded = false, onClose }) {
               </ZaFieldLock>
             </Field>
           </FormSection>
+
+          <ServiceClockSection
+            moduleKey="op"
+            form={form}
+            source={source}
+            disabled={approvalLocked}
+            onField={(field, value) => update(field, value)}
+            onChanged={reload}
+          />
 
           <FormSection
             title="Locational Clearance"

@@ -609,17 +609,22 @@ test('Monitoring observes and reports on zoning records but never changes them',
   const id = created.body.record.id
   const version = created.body.record.version
 
-  // Reading, exporting and reporting stay open to the Monitoring role.
+  // The full registry workspace is closed to Monitoring, which reads approved
+  // records through /api/registry instead.
   for (const path of [
     `/api/lc/${id}`,
     '/api/lc?q=LC-MON-READONLY',
     `/api/lc/${id}/qr`,
     '/api/lc/export?format=csv',
-    '/api/reports',
   ]) {
     const read = await monitoring.get(path)
-    assert.equal(read.status, 200, `${path}: ${read.text}`)
+    assert.equal(read.status, 403, `${path}: ${read.text}`)
+    assert.equal(read.body.code, 'read_only', path)
   }
+  // Reports stay open, but only in approved-only form.
+  const monitoringReport = await monitoring.get('/api/reports')
+  assert.equal(monitoringReport.status, 200, monitoringReport.text)
+  assert.equal(monitoringReport.body.registryOnly, true)
 
   // Every write on LC, OP and ZC is refused with a clear code.
   const writes = [
@@ -640,18 +645,29 @@ test('Monitoring observes and reports on zoning records but never changes them',
     assert.equal(refused.body.code, 'read_only', `${method} ${path}`)
   }
 
-  // The inspector still collects and edits his own inspection records.
-  const inspection = await monitoring.post('/api/monitoring', {
+  // Inspections are entered by the ZA; Monitoring reads them and Encoder has no monitoring access.
+  const encoderBlocked = await encoder.post('/api/monitoring', {
+    inspection_date: '2026-05-01',
+    business_name: 'Encoder blocked shop',
+    inspector_id: users.monitor_test,
+  })
+  assert.equal(encoderBlocked.status, 403, encoderBlocked.text)
+  assert.equal((await encoder.get('/api/monitoring')).status, 403)
+
+  const inspection = await za.post('/api/monitoring', {
     inspection_date: '2026-05-01',
     business_name: 'Read-only role shop',
+    inspector_id: users.monitor_test,
   })
   assert.equal(inspection.status, 201, inspection.text)
-  const edited = await monitoring.patch(`/api/monitoring/${inspection.body.record.id}/merge`, {
+  const refusedEdit = await monitoring.patch(`/api/monitoring/${inspection.body.record.id}/merge`, {
     version: inspection.body.record.version,
     changes: { business_owner: { from: null, to: 'Observer Owner' } },
   })
-  assert.equal(edited.status, 200, edited.text)
-  assert.equal(edited.body.record.business_owner, 'Observer Owner')
+  assert.equal(refusedEdit.status, 403, refusedEdit.text)
+  assert.equal(refusedEdit.body.code, 'read_only')
+  const inspectionsList = await monitoring.get('/api/monitoring')
+  assert.equal(inspectionsList.status, 200, inspectionsList.text)
 })
 
 test('Status is derived from required fields and completed records are sticky', async () => {
@@ -1159,11 +1175,13 @@ test('Every saved record gets a QR at creation and the image never changes', asy
   assert.ok(detail.body.qr?.dataUrl)
   const visible = await encoder.get(`/api/lc/${lc.body.record.id}`)
   assert.ok(visible.body.qr?.dataUrl)
-  for (const client of [encoder, monitoring]) {
-    const allowed = await client.get(`/api/lc/${lc.body.record.id}/qr`)
-    assert.equal(allowed.status, 200, allowed.text)
-    assert.ok(allowed.body.dataUrl.startsWith('data:image/png;base64,'))
-  }
+  const allowedQr = await encoder.get(`/api/lc/${lc.body.record.id}/qr`)
+  assert.equal(allowedQr.status, 200, allowedQr.text)
+  assert.ok(allowedQr.body.dataUrl.startsWith('data:image/png;base64,'))
+  // Monitoring has no QR panel: the route belongs to the encoder workspace.
+  const monitoringQrDenied = await monitoring.get(`/api/lc/${lc.body.record.id}/qr`)
+  assert.equal(monitoringQrDenied.status, 403, monitoringQrDenied.text)
+  assert.equal(monitoringQrDenied.body.code, 'read_only')
 
   // OP and ZC get the same automatic QR.
   const op = await encoder.post('/api/op', { doc_no: 'OP-QRAUTO-0001', owner_name: 'Auto OP Owner' })
@@ -1174,7 +1192,7 @@ test('Every saved record gets a QR at creation and the image never changes', asy
 
   const zc = await encoder.post('/api/zc', { doc_no: 'ZC-QRAUTO-0001', registered_owner: 'Auto ZC Owner' })
   assert.equal(zc.status, 201, zc.text)
-  const zcQr = await monitoring.get(`/api/zc/${zc.body.record.id}/qr`)
+  const zcQr = await encoder.get(`/api/zc/${zc.body.record.id}/qr`)
   assert.equal(zcQr.status, 200, zcQr.text)
   assert.equal(zcQr.body.content, `${baseUrl}/v/${zcQr.body.token}`)
 
@@ -1392,7 +1410,7 @@ test('ZA fields are absent for other roles and a full PUT never wipes them', asy
   assert.equal(set.status, 200, set.text)
 
   const hiddenFields = ['decision', 'remarks']
-  for (const client of [encoder, monitoring]) {
+  for (const client of [encoder]) {
     const list = await client.get('/api/lc?q=LC-REDACT-0001')
     assert.equal(list.status, 200, list.text)
     for (const field of hiddenFields) {
@@ -1462,7 +1480,7 @@ test('ZA fields are absent for other roles and a full PUT never wipes them', asy
       changes: { [field]: { from: null, to: 'ZA note' } },
     })
     assert.equal(saved.status, 200, saved.text)
-    const hidden = await monitoring.get(`/api/${key}/${record.id}`)
+    const hidden = await encoder.get(`/api/${key}/${record.id}`)
     assert.equal(hidden.body.record[field], undefined)
     const zaView = await za.get(`/api/${key}/${record.id}`)
     assert.equal(zaView.body.record[field], 'ZA note')
@@ -1494,7 +1512,7 @@ test('Decision filters, sorting, export columns and dashboard figures are ZA-onl
   )
   assert.ok(zaAwaiting.body.summary.awaitingDecision >= 1)
 
-  for (const client of [encoder, monitoring]) {
+  for (const client of [encoder]) {
     const deniedFilter = await client.get('/api/lc?awaitingDecision=1')
     assert.equal(deniedFilter.status, 403, deniedFilter.text)
     const deniedSort = await client.get('/api/lc?sort=decision')
@@ -1506,15 +1524,19 @@ test('Decision filters, sorting, export columns and dashboard figures are ZA-onl
     assert.equal(ignoredFilter.body.summary.awaitingDecision, undefined)
   }
 
-  // Export: Monitoring never gets the ZA columns, with or without drafts.
-  const monitoringExport = await monitoring.get('/api/lc/export?format=csv&q=LC-AWAIT')
-  assert.equal(monitoringExport.status, 200, monitoringExport.text)
-  const monitoringHeader = monitoringExport.text.split('\r\n')[0]
-  assert.ok(!monitoringHeader.includes(',Decision,'), monitoringHeader)
-  assert.ok(!monitoringHeader.includes(',Remarks (Zoning Admin / OR use only)'), monitoringHeader)
-  const monitoringDrafts = await monitoring.get('/api/lc/export?format=csv&q=LC-AWAIT&includeDrafts=1')
-  assert.equal(monitoringDrafts.status, 200, monitoringDrafts.text)
-  assert.ok(!monitoringDrafts.text.split('\r\n')[0].includes(',Decision,'))
+  // Export: a non-ZA record role never gets the ZA columns, drafts included.
+  const nonZaExport = await encoder.get('/api/lc/export?format=csv&q=LC-AWAIT')
+  assert.equal(nonZaExport.status, 200, nonZaExport.text)
+  const nonZaHeader = nonZaExport.text.split('\r\n')[0]
+  assert.ok(!nonZaHeader.includes(',Decision,'), nonZaHeader)
+  assert.ok(!nonZaHeader.includes(',Remarks (Zoning Admin / OR use only)'), nonZaHeader)
+  const nonZaDrafts = await encoder.get('/api/lc/export?format=csv&q=LC-AWAIT&includeDrafts=1')
+  assert.equal(nonZaDrafts.status, 200, nonZaDrafts.text)
+  assert.ok(!nonZaDrafts.text.split('\r\n')[0].includes(',Decision,'))
+  // Monitoring exports the approved registry, not this workbook.
+  const monitoringExportDenied = await monitoring.get('/api/lc/export?format=csv&q=LC-AWAIT')
+  assert.equal(monitoringExportDenied.status, 403, monitoringExportDenied.text)
+  assert.equal(monitoringExportDenied.body.code, 'read_only')
 
   const zaExport = await za.get('/api/lc/export?format=csv&q=LC-AWAIT')
   assert.equal(zaExport.status, 200, zaExport.text)
@@ -1536,12 +1558,12 @@ test('Decision filters, sorting, export columns and dashboard figures are ZA-onl
   assert.equal(zaDashboard.body.decisions.consistency, zaInbox.body.counts.consistency)
 })
 
-test('Monitoring export omits the OP and ZC ZA columns', async () => {
-  const opExport = await monitoring.get('/api/op/export?format=csv&includeDrafts=1')
+test('A non-ZA export omits the OP and ZC ZA columns', async () => {
+  const opExport = await encoder.get('/api/op/export?format=csv&includeDrafts=1')
   assert.equal(opExport.status, 200, opExport.text)
   assert.ok(!opExport.text.split('\r\n')[0].includes(',ZA Comment'))
 
-  const zcExport = await monitoring.get('/api/zc/export?format=csv&includeDrafts=1')
+  const zcExport = await encoder.get('/api/zc/export?format=csv&includeDrafts=1')
   assert.equal(zcExport.status, 200, zcExport.text)
   assert.ok(!zcExport.text.split('\r\n')[0].includes(',Remarks (Zoning Administrator use only)'))
 
@@ -1549,15 +1571,17 @@ test('Monitoring export omits the OP and ZC ZA columns', async () => {
   assert.ok(zaOpExport.text.split('\r\n')[0].includes(',ZA Comment'))
 })
 
-test('Encoder and Monitoring can import and export (without ZA columns); Admin and IT Admin cannot import', async () => {
+test('Encoder can import and export (without ZA columns); Monitoring and Admin cannot', async () => {
   const encoderExport = await encoder.get('/api/lc/export?format=csv')
   assert.equal(encoderExport.status, 200)
   const encHeaders = encoderExport.text.replace(/^\uFEFF/, '').split('\r\n')[0].split(',')
   assert.ok(!encHeaders.includes('Decision'))
   assert.ok(!encHeaders.some((header) => /Zoning Admin/i.test(header)))
 
+  // Monitoring reaches approved records through its registry, not this export.
   const monitoringExport = await monitoring.get('/api/lc/export?format=csv')
-  assert.equal(monitoringExport.status, 200)
+  assert.equal(monitoringExport.status, 403, monitoringExport.text)
+  assert.equal(monitoringExport.body.code, 'read_only')
 
   // Build a small test workbook
   const wb = new ExcelJS.Workbook()

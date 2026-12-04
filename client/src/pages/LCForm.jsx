@@ -26,6 +26,7 @@ import { ZaFieldLock, ZaFieldLockProvider, useZaFieldLock } from '../components/
 import { AutosaveStatus, DraftBanner, REQUIRED_FINISHED_MESSAGE } from '../components/DraftStatus.jsx'
 import PaymentRows from '../components/PaymentRows.jsx'
 import ConditionsChecklist from '../components/ConditionsChecklist.jsx'
+import ServiceClockSection from '../components/ServiceClockSection.jsx'
 import { serializeLcConditions } from '../../../shared/lcConditions.js'
 
 const config = MODULES.lc
@@ -60,6 +61,7 @@ const LOCK_FIELDS = [
 const emptyForm = () => ({
   doc_date: todayISO(),
   date_received: '',
+  service_type: '',
   doc_no: '',
   owner_name: '',
   applicant_address: '',
@@ -90,6 +92,7 @@ function toForm(record) {
   return {
     doc_date: record.doc_date || (record.status === 'draft' ? '' : todayISO()),
     date_received: record.date_received || '',
+    service_type: record.service_type || '',
     doc_no: record.doc_no || '',
     owner_name: record.owner_name || '',
     applicant_address: record.applicant_address || '',
@@ -676,6 +679,16 @@ export default function LCForm({ embedded = false, onClose }) {
             </ZaFieldLock>
           </Field>
         </FormSection>
+
+        <ServiceClockSection
+          moduleKey="lc"
+          form={form}
+          source={source}
+          disabled={clearanceLocked}
+          showReceived={false}
+          onField={(field, value) => set(field)({ target: { value } })}
+          onChanged={reload}
+        />
 
         <FormSection title="Property" description="Location, zoning and the physical description of the project.">
           <Field

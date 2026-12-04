@@ -17,7 +17,7 @@ import {
 import { api } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
 import { MODULES } from '../modules.js'
-import { cx, formatDate, formatMoney, formatNumber, todayISO } from '../lib/format.js'
+import { cx, formatDate, formatDateTime, formatMoney, formatNumber, todayISO } from '../lib/format.js'
 import { FOLLOW_UP_STATUSES, FOLLOW_UP_STATUS_LABELS } from '../../../shared/monitoringConditions.js'
 import { Alert, Badge, Button, CardSkeleton, PageHeader, StatusBadge, Pagination } from '../components/ui.jsx'
 import ExportMenu from '../components/ExportMenu.jsx'
@@ -36,7 +36,14 @@ const emptyFilters = {
 }
 
 function DraftMeta({ row }) {
-  if (row.status !== 'draft') return null
+  if (row.status !== 'draft') {
+    if (!row.last_viewed_at) return null
+    return (
+      <span className="mt-0.5 block text-[11px] text-[var(--ink-3)]">
+        Viewed by {row.last_viewed_by_name || 'Monitoring'} · {formatDateTime(row.last_viewed_at)}
+      </span>
+    )
+  }
   const missing = row.missing_fields?.length || 0
   if (missing === 0) {
     return (
@@ -83,11 +90,11 @@ export default function RecordList({ moduleKey }) {
   const config = MODULES[moduleKey]
   const { permissions } = useAuth()
   const canViewZa = Boolean(permissions?.canViewZaFields)
-  // Monitoring inspections stay editable for their own registry; the zoning
-  // registries are read-only for the Monitoring role.
+  // Inspections are entered by the Encoder and the ZA; the Monitoring role is
+  // read-only everywhere. The zoning registries stay editable for the Encoder.
   const canCreate =
     moduleKey === 'monitoring'
-      ? Boolean(permissions?.canViewMonitoring)
+      ? Boolean(permissions?.canWriteMonitoring)
       : Boolean(permissions?.canEditRecords)
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()

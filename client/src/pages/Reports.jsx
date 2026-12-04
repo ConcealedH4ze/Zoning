@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Download, Printer } from 'lucide-react'
 import { api, downloadFile, saveBlob } from '../lib/api.js'
+import { useAuth } from '../lib/auth.jsx'
 import { useToast } from '../lib/toast.jsx'
 import { Alert, PageHeader, SectionCard, SkeletonBlock } from '../components/ui.jsx'
 import { MODULE_LIST } from '../modules.js'
@@ -19,7 +20,46 @@ function Card({ label, value, hint }) {
   )
 }
 
+function ReclassificationChart({ rows, year }) {
+  if (!rows.length) return null
+  const max = Math.max(...rows.map((row) => row.count), 1)
+  return (
+    <div className="mb-4 rounded-lg border border-[var(--border)] p-4">
+      <p className="text-[12.5px] font-medium text-[var(--ink-2)]">
+        Places reclassified by barangay, {year}
+      </p>
+      <ul className="mt-3 space-y-2.5">
+        {rows.map((row) => (
+          <li
+            key={row.label}
+            className="grid grid-cols-[minmax(80px,150px)_1fr_auto] items-center gap-3 text-[12.5px]"
+          >
+            <span className="truncate text-[var(--ink-2)]" title={row.label}>
+              {row.label}
+            </span>
+            <span
+              className="block h-3 overflow-hidden rounded-sm bg-[var(--surface-2)]"
+              role="img"
+              aria-label={`${row.label}: ${row.count} change${row.count === 1 ? '' : 's'} on ${row.places} place${row.places === 1 ? '' : 's'}`}
+            >
+              <span
+                className="block h-full rounded-sm bg-[var(--accent)]"
+                style={{ width: `${Math.max((row.count / max) * 100, 4)}%` }}
+              />
+            </span>
+            <span className="whitespace-nowrap text-right tabular-nums text-[var(--ink-3)]">
+              <span className="font-semibold text-[var(--ink)]">{row.count}</span>
+              {row.count === 1 ? ' change' : ' changes'} · {row.places} {row.places === 1 ? 'place' : 'places'}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 export default function Reports() {
+  const { permissions } = useAuth()
   const toast = useToast()
   const [year, setYear] = useState('')
   const [data, setData] = useState(null)
@@ -46,6 +86,18 @@ export default function Reports() {
     setBusy(module)
     try {
       const result = await downloadFile(`/reports/export?module=${module}&year=${data.year}`)
+      saveBlob(result.blob, result.filename)
+    } catch (requestError) {
+      toast(requestError.message, 'error')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const exportArta = async () => {
+    setBusy('arta')
+    try {
+      const result = await downloadFile(`/reports/arta/export?year=${data.year}`)
       saveBlob(result.blob, result.filename)
     } catch (requestError) {
       toast(requestError.message, 'error')
@@ -139,6 +191,68 @@ export default function Reports() {
             <p className="mt-1.5 text-[12px]">…and {data.receipts.count - 8} more in the Receipt check export sheet.</p>
           ) : null}
         </Alert>
+      ) : null}
+
+      {data.arta ? (
+        <SectionCard
+          className="mb-4"
+          title={`ARTA service compliance (${data.arta.year})`}
+          description="Applications received this year. A release on or before the due date is on time; the receipt day is day 0 and weekends and the Settings holiday list are not counted."
+        >
+          <div className="grid gap-3 sm:grid-cols-4">
+            {[
+              ['Released', data.arta.released, `${data.arta.onTimeRate === null ? '—' : `${data.arta.onTimeRate}%`} on time`],
+              ['On time', data.arta.onTime, `${data.arta.averageWorkingDays ?? '—'} working days on average`],
+              ['Released late', data.arta.late, 'past the due date'],
+              ['Overdue now', data.arta.overdueNow, `${data.arta.open} still in process`],
+            ].map(([label, value, hint]) => (
+              <div key={label} className="rounded-lg border border-[var(--border)] p-3">
+                <p className="text-[12.5px] text-[var(--ink-2)]">{label}</p>
+                <p className="mt-1 text-[22px] font-semibold tabular-nums text-[var(--ink)]">{value}</p>
+                <p className="text-[11.5px] text-[var(--ink-3)]">{hint}</p>
+              </div>
+            ))}
+          </div>
+          <div className="mt-3 overflow-x-auto rounded-lg border border-[var(--border)]">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Type</th>
+                  <th className="text-right">Received</th>
+                  <th className="text-right">Released</th>
+                  <th className="text-right">On time</th>
+                  <th className="text-right">Late</th>
+                  <th className="text-right">In process</th>
+                  <th className="text-right">Overdue now</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.arta.byModule.map((row) => (
+                  <tr key={row.key}>
+                    <td>{row.label}</td>
+                    <td className="text-right tabular-nums">{row.received}</td>
+                    <td className="text-right tabular-nums">{row.released}</td>
+                    <td className="text-right tabular-nums">{row.onTime}</td>
+                    <td className="text-right tabular-nums">{row.late}</td>
+                    <td className="text-right tabular-nums">{row.open}</td>
+                    <td className="text-right tabular-nums">{row.overdueNow}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-2 text-[12px] text-[var(--ink-3)]">
+            {data.arta.notTracked} record{data.arta.notTracked === 1 ? '' : 's'} of this year have no service type or receipt
+            date and are not counted as compliant.
+          </p>
+          {permissions?.canEditZaFields ? (
+            <div className="mt-3">
+              <button type="button" className="btn btn-secondary" onClick={exportArta} disabled={busy === 'arta'}>
+                <Download size={14} /> {busy === 'arta' ? 'Building workbook…' : 'Export ARTA workbook'}
+              </button>
+            </div>
+          ) : null}
+        </SectionCard>
       ) : null}
 
       <div className="grid gap-4 lg:grid-cols-2">
@@ -281,6 +395,7 @@ export default function Reports() {
       >
         {data.reclassifications.rows.length ? (
           <>
+            <ReclassificationChart rows={data.reclassifications.byBarangay || []} year={data.year} />
             <div className="overflow-x-auto rounded-lg border border-[var(--border)]">
               <table className="table">
                 <thead>
@@ -479,14 +594,16 @@ export default function Reports() {
               <Download size={14} /> {module.label} .xlsx
             </button>
           ))}
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={busy === 'monitoring'}
-            onClick={() => exportModule('monitoring')}
-          >
-            <Download size={14} /> Monitoring .xlsx
-          </button>
+          {permissions?.canViewMonitoring ? (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={busy === 'monitoring'}
+              onClick={() => exportModule('monitoring')}
+            >
+              <Download size={14} /> Monitoring .xlsx
+            </button>
+          ) : null}
         </div>
         <p className="mt-2 text-[12px] text-[var(--ink-3)]">Exports need the Monitoring or Zoning Administrator role.</p>
       </SectionCard>

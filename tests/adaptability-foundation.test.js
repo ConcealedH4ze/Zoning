@@ -199,6 +199,8 @@ test('Phase 1: Permission flags matrix for adaptability', () => {
   assert.equal(encPerms.canPrintOfficial, false)
   assert.equal(encPerms.canCloseYear, false)
   assert.equal(encPerms.canViewReports, false)
+  assert.equal(encPerms.canViewMonitoring, false)
+  assert.equal(encPerms.canWriteMonitoring, false)
 
   const monPerms = permissionsFor('monitoring')
   assert.equal(monPerms.canManageTerms, false)

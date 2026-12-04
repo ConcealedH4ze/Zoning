@@ -4,6 +4,7 @@ import {
   MONITORING_SOURCE_MODULES,
   serializeMonitoringConditions,
 } from './monitoringConditions.js'
+import { SERVICE_TYPES } from './serviceClock.js'
 
 const reqText = (max = 200) =>
   z.preprocess(
@@ -94,6 +95,15 @@ const optDecision = () =>
 const flag = () => z.preprocess((v) => v === true || v === 1 || v === '1' || v === 'true', z.boolean())
 const version = () => z.coerce.number().int().optional()
 
+/** The ARTA transaction class. Optional: an untracked record keeps a null clock. */
+const optServiceType = () =>
+  z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? null : String(v).trim()),
+    z
+      .enum(SERVICE_TYPES, { invalid_type_error: 'Choose a service type' })
+      .nullable(),
+  )
+
 /** Today in the office's own calendar, so a date is never judged by UTC. */
 const todayIso = () => {
   const now = new Date()
@@ -120,6 +130,7 @@ const lcFloorSchema = z.object({
 const lcFields = {
   doc_date: reqDate(),
   date_received: optDate(),
+  service_type: optServiceType(),
   doc_no: reqText(120),
   owner_name: reqText(200),
   applicant_address: optText(240),
@@ -175,6 +186,7 @@ export const lcCompleteSchema = z
 const lcDraftFields = {
   doc_date: optDate(),
   date_received: optDate(),
+  service_type: optServiceType(),
   doc_no: optText(120),
   owner_name: optText(200),
   applicant_address: optText(240),
@@ -234,6 +246,8 @@ export const opCompleteSchema = z
   .object({
     doc_no: reqText(120),
     date_issued: reqDate(),
+    date_received: optDate(),
+    service_type: optServiceType(),
     owner_name: reqText(200),
     lc_id: optId(),
     manual_override: flag(),
@@ -249,6 +263,13 @@ export const opCompleteSchema = z
   })
   .superRefine((value, ctx) => {
     notFuture(value.date_issued, ctx, 'date_issued', 'The date issued')
+    if (value.date_received && value.date_issued && value.date_received > value.date_issued) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['date_received'],
+        message: 'The date of receipt cannot be later than the date issued.',
+      })
+    }
     if (value.or_date && value.date_issued && value.or_date < value.date_issued) {
       ctx.addIssue({
         code: 'custom',
@@ -269,6 +290,8 @@ export const opDraftSchema = z
   .object({
     doc_no: optText(120),
     date_issued: optDate(),
+    date_received: optDate(),
+    service_type: optServiceType(),
     owner_name: optText(200),
     lc_id: optId(),
     manual_override: flag(),
@@ -288,6 +311,13 @@ export const opDraftSchema = z
         code: 'custom',
         path: ['owner_name'],
         message: 'Enter a document number or an owner name to save a draft.',
+      })
+    }
+    if (value.date_received && value.date_issued && value.date_received > value.date_issued) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['date_received'],
+        message: 'The date of receipt cannot be later than the date issued.',
       })
     }
     if (value.or_date && value.date_issued && value.or_date < value.date_issued) {
@@ -320,6 +350,8 @@ const zcTaxDeclaration = z.object({
 export const zcCompleteSchema = z.object({
   doc_no: reqText(120),
   registered_owner: reqText(200),
+  date_received: optDate(),
+  service_type: optServiceType(),
   lot_no: optText(120),
   oct_tct_td_no: optText(120),
   total_area: money(true),
@@ -371,12 +403,21 @@ export const zcCompleteSchema = z.object({
       }
     }
     notFuture(value.date_issued, ctx, 'date_issued', 'The date issued')
+    if (value.date_received && value.date_issued && value.date_received > value.date_issued) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['date_received'],
+        message: 'The date of receipt cannot be later than the date issued.',
+      })
+    }
   })
 
 export const zcDraftSchema = z
   .object({
     doc_no: optText(120),
     registered_owner: optText(200),
+    date_received: optDate(),
+    service_type: optServiceType(),
     lot_no: optText(120),
     oct_tct_td_no: optText(120),
     total_area: money(),
@@ -402,6 +443,13 @@ export const zcDraftSchema = z
         code: 'custom',
         path: ['registered_owner'],
         message: 'Enter a document number or an owner name to save a draft.',
+      })
+    }
+    if (value.date_received && value.date_issued && value.date_received > value.date_issued) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['date_received'],
+        message: 'The date of receipt cannot be later than the date issued.',
       })
     }
   })

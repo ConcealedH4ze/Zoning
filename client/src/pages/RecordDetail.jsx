@@ -47,6 +47,8 @@ import { ConfirmDialog, Modal } from '../components/Modal.jsx'
 import QrPanel from '../components/QrPanel.jsx'
 import CertificatePrintDialog from '../components/CertificatePrintDialog.jsx'
 import ConsistencyPanel from '../components/ConsistencyPanel.jsx'
+import { ServiceClockBadge } from '../components/ServiceClockSection.jsx'
+import { SERVICE_TYPE_LABELS } from '../../../shared/serviceClock.js'
 import LCForm from './LCForm.jsx'
 import OPForm from './OPForm.jsx'
 import ZCForm from './ZCForm.jsx'
@@ -647,12 +649,15 @@ export default function RecordDetail({ moduleKey }) {
   const [history, setHistory] = useState(null)
   const [refreshKey, setRefreshKey] = useState(0)
   const [zaSavingField, setZaSavingField] = useState('')
+  const [releaseBusy, setReleaseBusy] = useState('')
+  const [undoOpen, setUndoOpen] = useState(false)
+  const [undoReason, setUndoReason] = useState('')
   const canEditZa = Boolean(permissions?.canEditZaFields)
   const canViewZa = Boolean(permissions?.canViewZaFields)
-  // Monitoring observes and reports on LC/OP/ZC; its own inspections stay editable.
+  // Inspections are entered by the Encoder and the ZA; Monitoring reads them.
   const canEditRecord =
     moduleKey === 'monitoring'
-      ? Boolean(permissions?.canViewMonitoring)
+      ? Boolean(permissions?.canWriteMonitoring)
       : Boolean(permissions?.canEditRecords)
 
   useEffect(() => {
@@ -803,6 +808,40 @@ export default function RecordDetail({ moduleKey }) {
   const monitoringConditions = isMonitoring ? normalizeMonitoringConditions(record.conditions_json) : []
   const monitoringConditionsSummary = isMonitoring ? summarizeMonitoringConditions(monitoringConditions) : null
 
+  const releaseCurrent = async () => {
+    setReleaseBusy('release')
+    try {
+      const result = await api.post(`/${moduleKey}/${record.id}/release`, { version: record.version })
+      setData((current) => ({ ...current, record: result.record }))
+      setRefreshKey((current) => current + 1)
+      toast('Release recorded. The ARTA clock is closed for this record.')
+    } catch (requestError) {
+      toast(requestError.message, 'error')
+    } finally {
+      setReleaseBusy('')
+    }
+  }
+
+  const undoRelease = async () => {
+    if (!undoReason.trim()) {
+      toast('Enter the reason for undoing the release.', 'error')
+      return
+    }
+    setReleaseBusy('undo')
+    try {
+      const result = await api.del(`/${moduleKey}/${record.id}/release`, { body: { reason: undoReason } })
+      setData((current) => ({ ...current, record: result.record }))
+      setRefreshKey((current) => current + 1)
+      setUndoOpen(false)
+      setUndoReason('')
+      toast('Release undone. The reason was recorded.')
+    } catch (requestError) {
+      toast(requestError.message, 'error')
+    } finally {
+      setReleaseBusy('')
+    }
+  }
+
   const approveCurrentRecord = async () => {
     setZaSavingField('record-approval')
     try {
@@ -874,7 +913,7 @@ export default function RecordDetail({ moduleKey }) {
             ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {!isMonitoring ? (
+            {!isMonitoring && permissions?.canPrintCertificate ? (
               <button type="button" className="btn btn-secondary" onClick={() => setPrintOpen(true)}>
                 <Printer size={14} /> Certificate
               </button>
@@ -882,8 +921,8 @@ export default function RecordDetail({ moduleKey }) {
             <RecordActionsMenu
               moduleKey={moduleKey}
               record={record}
-              canExport={Boolean(permissions?.canViewRecords)}
-              canMonitor={!isMonitoring && !isDraft && user?.role === 'monitoring'}
+              canExport={Boolean(permissions?.canViewRegistries)}
+              canMonitor={!isMonitoring && !isDraft && Boolean(permissions?.canWriteMonitoring)}
               canDelete={canDelete}
               showHistory={!isMonitoring && Boolean(record.barangay_id || record.lot_no)}
               onDelete={() => setConfirmOpen(true)}
@@ -943,6 +982,74 @@ export default function RecordDetail({ moduleKey }) {
                   {isDraft ? `Complete this ${approvalNoun} before it can be approved.` : 'Waiting for the Zoning Administrator to approve this record.'}
                 </p>
               )}
+            </SectionCard>
+          ) : null}
+          {!isMonitoring ? (
+            <SectionCard
+              title="Service clock (ARTA)"
+              description="Working days from the date of receipt, under R.A. 11032. These dates are not printed on the certificate."
+            >
+              <DetailRow label="Type of transaction">
+                {record.service_type ? SERVICE_TYPE_LABELS[record.service_type] || record.service_type : 'Not tracked'}
+              </DetailRow>
+              <DetailRow label="Date of receipt">{formatDate(record.date_received)}</DetailRow>
+              <DetailRow label="Due date">{formatDate(record.due_date)}</DetailRow>
+              <DetailRow label="Clock">
+                {record.service ? <ServiceClockBadge clock={record.service} /> : '—'}
+              </DetailRow>
+              {record.released_date ? (
+                <>
+                  <DetailRow label="Released on">{formatDate(record.released_date)}</DetailRow>
+                  <DetailRow label="Released by">{record.released_by_name || '—'}</DetailRow>
+                </>
+              ) : null}
+              <div className="pt-2">
+                {record.released_date ? (
+                  canEditZa ? (
+                    undoOpen ? (
+                      <div className="space-y-2">
+                        <Input
+                          aria-label="Reason for undoing the release"
+                          value={undoReason}
+                          placeholder="Why is the release being undone?"
+                          onChange={(event) => setUndoReason(event.target.value)}
+                        />
+                        <div className="flex flex-wrap gap-2">
+                          <Button size="sm" variant="danger" loading={releaseBusy === 'undo'} onClick={undoRelease}>
+                            Confirm undo
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => {
+                              setUndoOpen(false)
+                              setUndoReason('')
+                            }}
+                          >
+                            Cancel
+                          </Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <Button size="sm" variant="secondary" onClick={() => setUndoOpen(true)}>
+                        Undo release
+                      </Button>
+                    )
+                  ) : (
+                    <p className="text-[13px] text-[var(--ink-3)]">
+                      Only the Zoning Administrator can undo a release.
+                    </p>
+                  )
+                ) : record.status === 'complete' ? (
+                  <Button size="sm" variant="secondary" loading={releaseBusy === 'release'} onClick={releaseCurrent}>
+                    Record release
+                  </Button>
+                ) : (
+                  <p className="text-[13px] text-[var(--ink-3)]">
+                    Finish the record before it can be released to the applicant.
+                  </p>
+                )}
+              </div>
             </SectionCard>
           ) : null}
           {isLc ? (
@@ -1271,7 +1378,7 @@ export default function RecordDetail({ moduleKey }) {
               <SectionCard title="Follow-up" description="Operational follow-up status and due date">
                 <FollowUpBlock
                   record={record}
-                  canEdit
+                  canEdit={canEditRecord}
                   onSave={saveFollowUp}
                   saving={zaSavingField === 'follow-up'}
                 />
@@ -1330,7 +1437,7 @@ export default function RecordDetail({ moduleKey }) {
         </div>
 
         <aside className="space-y-4">
-          {data.qr ? (
+          {data.qr && permissions?.canViewQr ? (
             <QrPanel
               qr={data.qr}
               docNo={displayName}
@@ -1347,12 +1454,34 @@ export default function RecordDetail({ moduleKey }) {
             <DetailRow label="Status">
               {isDraft ? 'Not finished yet' : canViewZa || isMonitoring ? 'Complete' : 'Sent to ZA'}
             </DetailRow>
-            <DetailRow label="Encoded by">{record.created_by_name || '—'}</DetailRow>
-            <DetailRow label="Date encoded">{formatDateTime(record.created_at)}</DetailRow>
-            <DetailRow label="Last edited by">{record.updated_by_name || '—'}</DetailRow>
-            <DetailRow label="Last updated">{formatDateTime(record.updated_at)}</DetailRow>
+            {permissions?.canViewRegistries ? (
+              <>
+                <DetailRow label="Encoded by">{record.created_by_name || '—'}</DetailRow>
+                <DetailRow label="Date encoded">{formatDateTime(record.created_at)}</DetailRow>
+                <DetailRow label="Last edited by">{record.updated_by_name || '—'}</DetailRow>
+                <DetailRow label="Last updated">{formatDateTime(record.updated_at)}</DetailRow>
+              </>
+            ) : null}
           </SectionCard>
 
+          {!isMonitoring && permissions?.canViewRegistries ? (
+            <SectionCard title="Monitoring views" description="Monitoring staff who viewed this approved record">
+              {(data.monitoringViews || []).length === 0 ? (
+                <p className="text-[13px] text-[var(--ink-3)]">Not viewed by Monitoring yet.</p>
+              ) : (
+                <ol className="space-y-2.5">
+                  {data.monitoringViews.map((entry) => (
+                    <li key={entry.user_id} className="border-l-2 border-[var(--accent)] pl-3">
+                      <p className="text-[13px] font-medium text-[var(--ink)]">{entry.viewer_name}</p>
+                      <p className="text-[12px] tabular-nums text-[var(--ink-3)]">{formatDateTime(entry.viewed_at)}</p>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </SectionCard>
+          ) : null}
+
+          {permissions?.canViewRegistries ? (
           <SectionCard title="Activity" description="Created, edited and completed">
             {activity.length === 0 ? (
               <p className="text-[13px] text-[var(--ink-3)]">No activity recorded yet.</p>
@@ -1400,6 +1529,7 @@ export default function RecordDetail({ moduleKey }) {
               </ol>
             )}
           </SectionCard>
+          ) : null}
 
           {canEditZa && !isMonitoring ? (
             <SectionCard title="ZA review history" description="Visible to Zoning Administrators only">

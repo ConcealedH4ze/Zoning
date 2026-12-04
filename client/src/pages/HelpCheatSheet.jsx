@@ -74,6 +74,16 @@ const SHORTCUTS = [
       'Monitoring inspections are completed directly by Monitoring staff (no ZA approval required) and can be updated as follow-ups are resolved. The Zoning Administrator reviews the monthly Monitoring report.',
     ],
   },
+  {
+    title: '9. The ARTA service clock',
+    items: [
+      'Every LC, OP and ZC has a “Service clock (ARTA)” section: choose Simple, Complex or Highly technical and enter the date the complete application was received.',
+      'The due date is counted in working days — Monday to Friday — minus the holidays listed in Settings. The day of receipt is day 0.',
+      'When the document is handed to the applicant, press “Record release”. A released due date is frozen: later holiday corrections cannot make an old release late.',
+      'Overdue applications appear in the Zoning Administrator inbox and in Reports → ARTA service compliance. A draft counts, because ARTA measures the time from receipt.',
+      'The Zoning Administrator may backdate a release, or undo one with a reason, from the record page. Both are written to the record’s activity list.',
+    ],
+  },
 ]
 
 export default function HelpCheatSheet() {

@@ -16,6 +16,7 @@ import ConflictDialog from '../components/ConflictDialog.jsx'
 import { ZaFieldLock, ZaFieldLockProvider, useZaFieldLock } from '../components/ZaFieldLock.jsx'
 import { AutosaveStatus, DraftBanner, REQUIRED_FINISHED_MESSAGE } from '../components/DraftStatus.jsx'
 import PaymentRows from '../components/PaymentRows.jsx'
+import ServiceClockSection from '../components/ServiceClockSection.jsx'
 
 const config = MODULES.zc
 const fieldLabels = { ...config.missingFieldLabels, areas: 'Area per Classification' }
@@ -24,6 +25,7 @@ const fieldLabels = { ...config.missingFieldLabels, areas: 'Area per Classificat
 const LOCK_FIELDS = [
   'doc_no',
   'registered_owner',
+  'date_received',
   'lot_no',
   'oct_tct_td_no',
   'total_area',
@@ -67,6 +69,8 @@ const newTaxDeclaration = (tdNo = '', classification = '', area = '', saved = fa
 const emptyForm = () => ({
   doc_no: '',
   registered_owner: '',
+  date_received: '',
+  service_type: '',
   lot_no: '',
   oct_tct_td_no: '',
   tax_declarations: [],
@@ -90,6 +94,8 @@ function toForm(record) {
   return {
     doc_no: record.doc_no || '',
     registered_owner: record.registered_owner || '',
+    date_received: record.date_received || '',
+    service_type: record.service_type || '',
     lot_no: record.lot_no || '',
     oct_tct_td_no: record.oct_tct_td_no || '',
     tax_declarations: Array.isArray(record.tax_declarations) && record.tax_declarations.length
@@ -637,6 +643,15 @@ export default function ZCForm({ embedded = false, onClose }) {
               </ZaFieldLock>
             </Field>
           </FormSection>
+
+          <ServiceClockSection
+            moduleKey="zc"
+            form={form}
+            source={source}
+            disabled={approvalLocked}
+            onField={(field, value) => update(field, value)}
+            onChanged={reload}
+          />
 
           <FormSection title="Property" description="Title, location and classification of the property.">
             <Field

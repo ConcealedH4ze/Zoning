@@ -6,7 +6,8 @@ import multer from 'multer'
 import { db, barangayLabel } from '../db.js'
 import { baseUrlFor, config } from '../config.js'
 import { qrFor } from '../qr.js'
-import { requireAuth, requireRecordAccess, requireRole } from '../auth.js'
+import { monitoringViewsFor } from '../registry.js'
+import { requireAuth, requireRecordAccess, requireRecordData, requireRole } from '../auth.js'
 import { HttpError, likeTerm, parseId, wrap } from '../util.js'
 import { lcCheckedConditions } from '../../shared/monitoringConditions.js'
 import {
@@ -22,6 +23,8 @@ import {
   listRecords,
   mergeRecord,
   redactRecord,
+  releaseRecord,
+  unreleaseRecord,
   updateRecord,
   zaHistory,
   zaOnlyFieldsFor,
@@ -50,13 +53,24 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 
 export function recordRoutes(key) {
   const mod = MODULES[key]
   const router = express.Router()
-  router.use(requireAuth, requireRecordAccess)
+  // The Zoning registries are the full encoder workspace; Monitoring reads the
+  // approved records through /api/registry instead. The inspections module is
+  // restricted to Monitoring (read-only) and the Zoning Administrator.
+  router.use(requireAuth, key === 'monitoring' ? requireRecordData : requireRecordAccess)
   if (key === 'monitoring') {
     router.use(requireRole('monitoring', 'za'))
+    router.use((req, res, next) => {
+      if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next()
+      if (req.user?.permissions?.canWriteMonitoring) return next()
+      return next(
+        new HttpError(403, 'Inspections are entered by the Zoning Administrator. Monitoring is read-only.', {
+          code: 'read_only',
+        }),
+      )
+    })
   }
   // Monitoring observes and reports on LC, OP and ZC records; it never changes
-  // them. Its own /api/monitoring registry is exempt, so inspections stay
-  // creatable and editable by the inspector.
+  // them. The global guard in requireAuth covers this too.
   if (key !== 'monitoring') {
     router.use((req, res, next) => {
       if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next()
@@ -523,6 +537,7 @@ export function recordRoutes(key) {
         activity: activityFor(key, id, req.user),
         qr: await qrFor(key, record, { baseUrl: baseUrlFor(req), user: req.user }),
         importSource: getImportSource(key, id, req.user),
+        monitoringViews: key === 'monitoring' ? [] : monitoringViewsFor(key, id),
       })
     }),
   )
@@ -554,6 +569,27 @@ export function recordRoutes(key) {
       }),
     )
   }
+
+  // Releasing a document at the counter is separate from editing it: an
+  // approved record is locked for edits but must still be releasable. Drafts
+  // cannot be released; the Zoning Administrator may backfill a date or undo
+  // a release with a reason.
+  router.post(
+    '/:id/release',
+    wrap(async (req, res) => {
+      const id = parseId(req.params.id)
+      res.json(releaseRecord(key, id, req.body || {}, req.user))
+    }),
+  )
+
+  router.delete(
+    '/:id/release',
+    requireRole('za'),
+    wrap(async (req, res) => {
+      const id = parseId(req.params.id)
+      res.json(unreleaseRecord(key, id, req.body || {}, req.user))
+    }),
+  )
 
   router.put(
     '/:id',

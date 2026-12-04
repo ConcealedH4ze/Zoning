@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs'
 import { db } from './db.js'
 import { config } from './config.js'
 import { HttpError, nowIso } from './util.js'
+import { recordAudit } from './audit.js'
 
 const COOKIE_NAME = 'laoag_session'
 const COOKIE_MAX_AGE = 30 * 24 * 60 * 60 * 1000
@@ -14,17 +15,24 @@ export const verifyPassword = (password, hash) => bcrypt.compare(password, hash)
 
 export function permissionsFor(role) {
   const recordRole = role === 'encoder' || role === 'monitoring' || role === 'za'
-  // Monitoring is a pure observer on the zoning registries: it reads, tracks,
-  // reports and exports, and keeps its own inspection records, but it never
-  // creates, edits, deletes or imports an LC, OP or ZC.
+  // Monitoring is a pure observer on the zoning registries: it sees approved
+  // records through the Monitoring Registry and reads reports, but it never
+  // opens the full registries, drafts, QR, printing or any encoder form.
   const recordEditor = role === 'encoder' || role === 'za'
   const administrator = role === 'admin'
   // The Zoning Administrator also runs the office system — accounts, role
   // changes, the audit log and backups — on top of the zoning records.
   const systemAdministrator = administrator || role === 'za'
   return {
+    // "May see zoning data at all" — lookups, reports, filter dropdowns.
     canViewRecords: recordRole,
+    // "May open the full LC/OP/ZC workspace", drafts included.
+    canViewRegistries: recordEditor,
+    // "May read approved records through the Monitoring Registry."
+    canViewMonitoringRegistry: role === 'monitoring' || role === 'za',
     canViewMonitoring: role === 'monitoring' || role === 'za',
+    canWriteMonitoring: role === 'za',
+    canWriteBarangays: recordEditor,
     canEditRecords: recordEditor,
     canCompleteRecords: recordEditor,
     canEditZaFields: role === 'za',
@@ -41,15 +49,17 @@ export function permissionsFor(role) {
     canExport: recordRole,
     canImport: recordEditor,
     // Printing, QR and reporting capabilities ported from the Django build.
-    canPrintCertificate: recordRole,
+    // Monitoring has no QR panel and no printing: it reports, it does not issue.
+    canViewQr: recordEditor,
+    canPrintCertificate: recordEditor,
     // Reprints are a normal desk action, not a ZA-only override.
-    canReprint: recordRole,
+    canReprint: recordEditor,
     // One office-wide certificate template: only the ZA may move fields or
     // replace the form image, and every role prints with that saved layout.
     canTunePrintLayout: role === 'za',
     canManagePrinters: role === 'za',
     canRevokeQr: role === 'za',
-    canBulkQr: recordRole,
+    canBulkQr: recordEditor,
     canViewReports: role === 'monitoring' || role === 'za',
     canExportReports: role === 'monitoring' || role === 'za',
     canReviewIssues: role === 'za',
@@ -155,6 +165,30 @@ function readSession(req) {
   return publicUser(row)
 }
 
+/*
+ * Monitoring is read-only everywhere. Rather than naming every write route,
+ * any authenticated non-GET from a Monitoring account is refused here, so a
+ * route added later is covered without further work. These two are the only
+ * writes the role needs: ending its session and changing its own password.
+ */
+const READ_ONLY_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+const MONITORING_WRITE_ALLOWLIST = new Set(['/api/auth/logout', '/api/auth/change-password'])
+
+function logBlockedWrite(user, req) {
+  try {
+    recordAudit({
+      entityType: 'access',
+      entityId: null,
+      action: 'read_only_block',
+      field: String(req.method || '').slice(0, 12),
+      newValue: String(req.originalUrl || '').split('?')[0].slice(0, 240),
+      userId: user.id,
+    })
+  } catch {
+    /* refusal logging must never block the refusal itself */
+  }
+}
+
 export function requireAuth(req, res, next) {
   const user = readSession(req)
   if (!user) return next(new HttpError(401, 'Your session has ended. Please sign in again.', { code: 'unauthenticated' }))
@@ -166,11 +200,62 @@ export function requireAuth(req, res, next) {
     )
   }
   req.user = user
+  if (user.role === 'monitoring' && !READ_ONLY_METHODS.has(req.method)) {
+    const path = String(req.originalUrl || '').split('?')[0]
+    if (!MONITORING_WRITE_ALLOWLIST.has(path)) {
+      logBlockedWrite(user, req)
+      return next(
+        new HttpError(403, 'Monitoring can view, report and export, but not change anything.', {
+          code: 'read_only',
+        }),
+      )
+    }
+  }
   next()
 }
 
-/** Admin is deliberately excluded from every zoning-record endpoint. */
+/** Refuse a role that is missing one named permission. */
+export function requirePermission(flag) {
+  return (req, res, next) => {
+    if (!req.user) return next(new HttpError(401, 'Sign in required.', { code: 'unauthenticated' }))
+    if (!req.user.permissions?.[flag]) {
+      const code =
+        req.user.role === 'monitoring'
+          ? 'read_only'
+          : req.user.role === 'admin'
+            ? 'admin_no_record_access'
+            : 'forbidden'
+      return next(new HttpError(403, 'You do not have permission to do this.', { code }))
+    }
+    next()
+  }
+}
+
+/**
+ * The full LC/OP/ZC workspace: registries with drafts, forms, QR and printing.
+ * Admin is deliberately excluded; Monitoring uses the Monitoring Registry.
+ */
 export function requireRecordAccess(req, res, next) {
+  if (!req.user) return next(new HttpError(401, 'Sign in required.', { code: 'unauthenticated' }))
+  if (!req.user.permissions?.canViewRegistries) {
+    if (req.user.role === 'monitoring') {
+      return next(
+        new HttpError(403, 'Monitoring uses the Monitoring Registry, not the full record workspace.', {
+          code: 'read_only',
+        }),
+      )
+    }
+    return next(
+      new HttpError(403, 'Administrators manage the system, not zoning records.', {
+        code: 'admin_no_record_access',
+      }),
+    )
+  }
+  next()
+}
+
+/** Zoning data at all (lookups, reports, dashboards); Admin still excluded. */
+export function requireRecordData(req, res, next) {
   if (!req.user) return next(new HttpError(401, 'Sign in required.', { code: 'unauthenticated' }))
   if (!req.user.permissions?.canViewRecords) {
     return next(

@@ -25,6 +25,11 @@ import ZaInbox from './pages/ZaInbox.jsx'
 import Signatories from './pages/Signatories.jsx'
 import SearchResults from './pages/SearchResults.jsx'
 import PropertyTimeline from './pages/PropertyTimeline.jsx'
+import Registry from './pages/Registry.jsx'
+import RegistryDetail from './pages/RegistryDetail.jsx'
+import MonitoringDashboard from './pages/MonitoringDashboard.jsx'
+import MonitoringInspections from './pages/MonitoringInspections.jsx'
+import MonitoringReports from './pages/MonitoringReports.jsx'
 import NotFound from './pages/NotFound.jsx'
 import SessionWarning from './components/SessionWarning.jsx'
 
@@ -60,6 +65,36 @@ function RecordOnly({ children }) {
   const { user } = useAuth()
   if (!user?.permissions?.canViewRecords) return <Navigate to="/admin" replace />
   return children || <Outlet />
+}
+
+/** The full LC/OP/ZC workspace: Monitoring is sent to its own registry. */
+function RecordWorkspaceOnly() {
+  const { user } = useAuth()
+  if (!user?.permissions?.canViewRegistries) return <Navigate to="/registry" replace />
+  return <Outlet />
+}
+
+function RegistryOnly({ children }) {
+  const { user } = useAuth()
+  if (!user?.permissions?.canViewMonitoringRegistry) return <Navigate to="/" replace />
+  return children || <Outlet />
+}
+
+/** Inspections are entered by the Encoder and the Zoning Administrator. */
+function MonitoringEditorOnly({ children }) {
+  const { user } = useAuth()
+  if (user?.permissions?.canWriteMonitoring) return children
+  return <Navigate to="/monitoring" replace />
+}
+
+function ReportsBranch() {
+  const { user } = useAuth()
+  return user?.permissions?.canViewRegistries ? <Reports /> : <MonitoringReports />
+}
+
+function MonitoringBranch() {
+  const { user } = useAuth()
+  return user?.permissions?.canViewRegistries ? <RecordList moduleKey="monitoring" /> : <MonitoringInspections />
 }
 
 function EditorOnly({ children }) {
@@ -105,7 +140,9 @@ function SettingsOnly({ children }) {
 
 function Home() {
   const { user } = useAuth()
-  return user?.permissions?.canViewRecords ? <Dashboard /> : <AdminHome />
+  if (user?.permissions?.canViewRegistries) return <Dashboard />
+  if (user?.permissions?.canViewMonitoringRegistry) return <MonitoringDashboard />
+  return <AdminHome />
 }
 
 export default function App() {
@@ -120,21 +157,24 @@ export default function App() {
 
       <Route element={<RequireAuth />}>
         <Route path="/change-password" element={<ChangePassword />} />
-        <Route path="/print/:module/:id" element={<RecordOnly><PrintLabel /></RecordOnly>} />
+        <Route path="/print/:module/:id" element={<RecordWorkspaceOnly><PrintLabel /></RecordWorkspaceOnly>} />
 
         <Route element={<Shell />}>
           <Route index element={<Home />} />
           <Route path="admin" element={<AdminOnly><AdminHome /></AdminOnly>} />
           <Route path="audit" element={<AuditOnly><AuditLog /></AuditOnly>} />
           <Route path="help" element={<HelpCheatSheet />} />
-          <Route path="search" element={<RecordOnly><SearchResults /></RecordOnly>} />
-          <Route path="reports" element={<RecordOnly><Reports /></RecordOnly>} />
+          <Route path="search" element={<RecordWorkspaceOnly><SearchResults /></RecordWorkspaceOnly>} />
+          <Route path="reports" element={<RecordOnly><ReportsBranch /></RecordOnly>} />
           <Route path="review" element={<RecordOnly><ReviewQueue /></RecordOnly>} />
           <Route path="za" element={<ZaOnly><ZaInbox /></ZaOnly>} />
           <Route path="signatories" element={<ZaOnly><Signatories /></ZaOnly>} />
-          <Route path="timeline" element={<RecordOnly><PropertyTimeline /></RecordOnly>} />
+          <Route path="timeline" element={<RecordWorkspaceOnly><PropertyTimeline /></RecordWorkspaceOnly>} />
 
-          <Route element={<RecordOnly />}>
+          <Route path="registry" element={<RegistryOnly><Registry /></RegistryOnly>} />
+          <Route path="registry/:module/:id" element={<RegistryOnly><RegistryDetail /></RegistryOnly>} />
+
+          <Route element={<RecordWorkspaceOnly />}>
             <Route path="lc" element={<RecordList moduleKey="lc" />} />
             <Route path="lc/new" element={<EditorOnly><LCForm /></EditorOnly>} />
             <Route path="lc/:id" element={<RecordDetail moduleKey="lc" />} />
@@ -149,13 +189,13 @@ export default function App() {
             <Route path="zc/new" element={<EditorOnly><ZCForm /></EditorOnly>} />
             <Route path="zc/:id" element={<RecordDetail moduleKey="zc" />} />
             <Route path="zc/:id/edit" element={<EditorOnly><ZCForm /></EditorOnly>} />
+          </Route>
 
-            <Route element={<MonitoringOnly />}>
-              <Route path="monitoring" element={<RecordList moduleKey="monitoring" />} />
-              <Route path="monitoring/new" element={<MonitoringForm />} />
-              <Route path="monitoring/:id" element={<RecordDetail moduleKey="monitoring" />} />
-              <Route path="monitoring/:id/edit" element={<MonitoringForm />} />
-            </Route>
+          <Route element={<MonitoringOnly />}>
+            <Route path="monitoring" element={<MonitoringBranch />} />
+            <Route path="monitoring/new" element={<MonitoringEditorOnly><MonitoringForm /></MonitoringEditorOnly>} />
+            <Route path="monitoring/:id" element={<RecordDetail moduleKey="monitoring" />} />
+            <Route path="monitoring/:id/edit" element={<MonitoringEditorOnly><MonitoringForm /></MonitoringEditorOnly>} />
           </Route>
 
           <Route path="settings" element={<SettingsOnly><Settings /></SettingsOnly>} />

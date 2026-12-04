@@ -159,25 +159,29 @@ Existing records become `complete` during migration. A pre-migration snapshot is
 
 | Capability | Encoder | Monitoring | ZA | Admin | IT Admin |
 | --- | :-: | :-: | :-: | :-: | :-: |
-| View records and drafts | Yes | Yes | Yes | **No** | **No** |
-| Create/edit records (status is derived automatically) | Yes | **No** (observe only) | Yes | **No** | **No** |
+| View records and drafts | Yes | **Approved only** (Monitoring Registry) | Yes | **No** | **No** |
+| Create/edit records (status is derived automatically) | Yes | **No** (read-only) | Yes | **No** | **No** |
 | Delete own draft | Yes | No | Yes | No | No |
 | Delete any record (soft) | No | No | Yes | No | No |
 | View/edit LC Decision, LC/ZC Remarks, OP ZA Comment | No (hidden) | No (hidden) | Yes | No | No |
-| QR view, QR image, print label (assignment is automatic) | Yes | Yes | Yes | No (`403`) | No (`403`) |
+| QR view, QR image, print label (assignment is automatic) | Yes | No (`403 read_only`) | Yes | No (`403`) | No (`403`) |
 | Decision filter, Decision column, Awaiting decision tab | No | No | Yes | No | No |
 | Granted/Denied and awaiting-decision dashboard figures | No | No | Yes | No | No |
 | View ZA field history | No | No | Yes | No | No |
-| Export `.xlsx`/CSV | No | Yes | Yes | No | No |
+| Export `.xlsx`/CSV | Yes (LC/OP/ZC) | **Approved registry only** (no LC/OP/ZC workbooks, no report export) | Yes | No | No |
 | Import `.xlsx` | Yes | No (`403 read_only`) | Yes | No (`403`) | No (`403`) |
-| Undo import batch | Own batch only | Own batch only | Any batch | No (`403`) | No (`403`) |
-| Record dashboard | Yes | Yes | Yes | **No** (Admin home instead) | **No** (Admin home instead) |
-| Add/edit barangays (inline on LC/ZC) | Yes | Yes | Yes | **No** | **No** |
+| Undo import batch | Own batch only | No (`403 read_only`) | Any batch | No (`403`) | No (`403`) |
+| Record dashboard | Yes | **Registry dashboard only** | Yes | **No** (Admin home instead) | **No** (Admin home instead) |
+| Add/edit barangays (inline on LC/ZC) | Yes | No (`403 read_only`) | Yes | **No** | **No** |
+| Read approved LC/OP/ZC records, search, filter and export them (`/api/registry`) | Yes (also drafts, from the registries) | Yes (approved only) | Yes | No | No |
+| Enter/edit Monitoring inspections | Yes | No (`403 read_only`) | Yes | No | No |
 | Classifications (Settings) | No | No | Yes | Yes | **No** |
 | Approve/disable accounts, resets | No | No | No | Yes | Yes |
 | Change roles | No | No | No | Yes | **No** |
 | Backups create/list/download | No | No | No | Yes | Yes |
 | Account/system audit | No | No | Read-only | Read-only | Read-only |
+
+Monitoring is strictly read-only. A global guard inside `requireAuth` refuses every non-GET/HEAD/OPTIONS request from a Monitoring account with `403 read_only` (only sign-out and password change are allowed) and audits the refusal. Monitoring sees approved LC/OP/ZC records (`approved_at` set, and never a `Denied` LC) through the dedicated **Monitoring Registry** at `/api/registry`, which exposes an allowlisted field set per module. The full registries, drafts, forms, QR, printing, per-record workbooks, global search, property timeline and barangay editing answer `403 read_only`. Inspections are entered by the Encoder or ZA, who picks the Monitoring inspector; Monitoring reads and exports them and its dashboard/reports are built from the approved registry summary (no payment or collection figures).
 
 `assertZaFields()` independently rejects non-ZA writes to LC Decision, LC/ZC Remarks and OP ZA Comment on create, update and merge; the same fields are removed from every non-ZA response. Every change is audited. Admin is deliberately excluded even though Admin can reset passwords and manage accounts; the audit trail and forced password change make impersonation visible and awkward, but OS-level access remains a separate risk.
 
@@ -199,7 +203,7 @@ Existing records become `complete` during migration. A pre-migration snapshot is
 - LC: applicant/date, property (inline barangay name, optional number, lot no., OCT/TCT/TD no., land area, building coverage, total building area), decision, payment, ZA remarks, inspection remarks. The title and total building area belong to the clearance itself; the OP keeps quoting the LC instead of storing its own copy.
 - OP: permit, linked LC or manual legacy LC, payment, ZA comment. No property location, so no barangay picker.
 - ZC: certificate, property (same inline barangay picker, repeatable tax-declaration classifications with **Add classification**), certificate details (project description, LC no. and LC date used by the Zoning Clearance certification), area-per-classification rows, payment, ZA remarks.
-- Monitoring: business name and owner, inspection date, inspector (an active Monitoring account, preselected for the signed-in inspector), property location and lot number, OCT/TCT/TD number, **Compliant / Non-compliant** decision, remarks. Decision and Remarks are ordinary fields here, not ZA-only; ZA approval still locks the record for Encoder and Monitoring. The Monitoring role is a pure observer on LC, OP and ZC (view, export, report, print); it can create and edit only these monitoring records, and linking an LC/ZC/OP prefills the owner, location, lot no., title number and LC conditions.
+- Monitoring: business name and owner, inspection date, inspector (an active Monitoring account, chosen by the Encoder or ZA), property location and lot number, OCT/TCT/TD number, **Compliant / Non-compliant** decision, remarks. Decision and Remarks are ordinary fields here, not ZA-only; ZA approval still locks the record for editing. Inspections are entered by the Encoder or ZA; the Monitoring role reads, filters, exports and reports on them and never edits them, and linking an LC/ZC/OP prefills the owner, location, lot no., title number and LC conditions.
 - Inline barangays: type-ahead by number or name, new pairs added when focus leaves the pair, conflict prompt for a number/name already on file, and a **Manage barangays** modal for renames.
 - Autosave with field-level merge, saved/pending/error indicator, presence banner and remote-change pause. Drafts and complete records both autosave.
 - No **Save draft**, **Submit**, **Mark complete** or **Save changes** buttons. The sticky footer holds the status chip (Draft / Submitted / Complete), the save indicator and Back/Close.
@@ -283,13 +287,24 @@ Existing records become `complete` during migration. A pre-migration snapshot is
 | GET | `/:id/za-history` | ZA; restricted-field history |
 | DELETE | `/:id` | Own draft or ZA; soft delete |
 | GET | `/:id/qr` | Record roles; any status, drafts included |
-| GET | `/export` | Monitoring/ZA |
+| GET | `/export` | Encoder and ZA per module; Monitoring `403 read_only` |
 | POST | `/import/preview` | Encoder, Monitoring, ZA; wrong sheet check, mapping, row preview, redacted for non-ZA |
 | POST | `/import/problem-rows` | Encoder, Monitoring, ZA; downloadable `.xlsx` containing only problem rows |
 | POST | `/import/commit` | Encoder, Monitoring, ZA; transactional commit of records, barangays, batch & QR |
 | GET | `/import/batches` | Record roles; batch history for the module |
 | POST | `/import/batches/:id/undo` | Batch owner or ZA; soft-delete unedited records |
 | GET | `/lc/project-types`, `/lc/lookup` | Record roles |
+
+For a Monitoring account every LC/OP/ZC path above answers `403 read_only`; approved records are read from `/api/registry`. The same applies to drafts, forms, QR, printing, per-record workbooks, `/api/search`, `/api/timeline` and barangay writes.
+
+### Monitoring Registry — base `/api/registry`
+
+| Method | Path | Access / purpose |
+| --- | --- | --- |
+| GET | `/summary` | Monitoring/ZA; approved-record counts for the dashboard and Reports |
+| GET | `/:module` | Monitoring/ZA; approved LC/OP/ZC list with search, filters, sorting and paging |
+| GET | `/:module/:id` | Monitoring/ZA; allowlisted detail for one approved record (`404` when not approved) |
+| GET | `/:module/export?format=xlsx\|csv` | Monitoring/ZA; approved records only, audited |
 
 ### Other
 
@@ -312,12 +327,13 @@ Existing records become `complete` during migration. A pre-migration snapshot is
 | `/login`, `/register` | Public auth |
 | `/change-password` | Authenticated; forced when required |
 | `/verify/:module/:id` | Public verification |
-| `/` | Dashboard for record roles; Admin home for Admin and IT Admin |
+| `/` | Dashboard for record roles; approved-registry dashboard for Monitoring; Admin home for Admin and IT Admin |
 | `/admin` | Admin and IT Admin |
 | `/lc`, `/lc/new`, `/lc/:id`, `/lc/:id/edit` | LC registry/form/detail |
 | `/op`, `/op/new`, `/op/:id`, `/op/:id/edit` | OP registry/form/detail |
 | `/zc`, `/zc/new`, `/zc/:id`, `/zc/:id/edit` | ZC registry/form/detail |
-| `/print/:module/:id` | ZA only; drafts print a watermarked DRAFT label |
+| `/registry`, `/registry/:module/:id` | Monitoring and ZA; approved LC/OP/ZC records, read-only |
+| `/print/:module/:id` | Record workspace only (not Monitoring); drafts print a watermarked DRAFT label |
 | `/settings` | Admin, IT Admin and ZA; classifications (Admin/ZA) and backups (Admin/IT), no barangays |
 | `/users` | Admin and IT Admin |
 | `/audit` | Admin/IT Admin/ZA read-only |
@@ -469,7 +485,7 @@ Run on a scratch database and port, separate from `data/zoning.db`:
 
 ## 11. Open decisions for the office
 
-1. ~~Should Monitoring keep export rights and record editing, or be read-only?~~ **Settled in part (D1):** Monitoring can create/edit records and import Excel workbooks (ZA-only fields remain withheld/restricted). Export rights remain with Monitoring and ZA.
+1. ~~Should Monitoring keep export rights and record editing, or be read-only?~~ **Settled (D1):** Monitoring is strictly read-only. It sees only ZA-approved LC/OP/ZC records through the Monitoring Registry, may search/filter and export that approved set, and runs registry-only dashboard and reports without payment or collection figures. Inspections are entered by the Encoder or ZA, who picks the Monitoring inspector; Monitoring reads and exports them. No backfill and no schema change were required.
 2. ~~Should completion require ZA approval?~~ **Settled:** completion is automatic when the required fields are valid, with no human gate. This is risk R1 in the v2 plan. LC is partly protected because it still needs a ZA decision before it verifies.
 3. Should Encoders edit completed records? Current: yes, with audit.
 4. Should the Admin keep backup download, given the OS-access risk? Current: yes, audited.
@@ -613,7 +629,7 @@ The most important code risks now are the single-process SQLite write load, the 
 - **Certificate printing** (`server/printing.js`, `pdfkit`): per-module field layouts in millimetres, fit/wrap, ₱ via the bundled DejaVu Sans, optional form scan for preview only, calibration sheet, per-printer offsets, layout snapshots and a print log. The template is office-wide: only the ZA can open **Printing**, move fields, upload a form image or change offsets (`canTunePrintLayout` is ZA-only; the layout API rejects other roles), and every role prints the same saved layout. Every record role can print and reprint; every print is logged.
 - **Token QR** (`server/qr.js`, v8 `qr_tokens`): opaque tokens behind `/v/<token>`, stable per record, public but rate-limited and `noindex`. The ZA can revoke with a reason or reissue; old codes report `revoked` or `superseded`. Legacy id links still work LAN-only.
 - **Reports** (`server/reports.js`): monthly/yearly collection, barangay and classification breakdowns, the reclassification log, decisions, project types, inspection coverage, pending OP, undated and other-year records, reconciliation, and workbook-order XLSX exports.
-- **Reclassification log** (`reclassificationLog` in `server/reports.js`): no new table. A place is the lot number inside its barangay, and each LC (`classification_id`) and ZC (`existing_classification_id`) is a dated statement about that place, so sorting them by date and comparing each with the previous one yields every change with its earlier and newer record. Scoped to the selected year by the newer record; `allCount` keeps changes from other years visible.
+- **Reclassification log** (`reclassificationLog` in `server/reports.js`): no new table. A place is the lot number inside its barangay, and each LC (`classification_id`) and ZC (`existing_classification_id`) is a dated statement about that place, so sorting them by date and comparing each with the previous one yields every change with its earlier and newer record. Scoped to the selected year by the newer record; `allCount` keeps changes from other years visible. `byBarangay` groups that year's changes (built from the full set, not the capped `rows`) so the Reports page can chart reclassified places per barangay.
 - **Review queue** (`server/review.js`, v8 `record_issues`): imported exceptions grouped by category with suggested fixes; ZA accept applies a coerced value and writes audit; dismiss requires a reason.
 - **Search, numbering and timeline**: global search with legacy-format aliases, next-number hints, QR scan/paste, and property history by barangay + lot.
 - **Prototype import** (`server/protoImport.js`, `npm run import:proto`): idempotent by `(module, doc_no_norm)`, direct SQL, conflicts reported rather than merged, writes `data/proto-import-report.json`, and records an import batch.
