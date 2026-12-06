@@ -1,9 +1,12 @@
 # Running OCPDC Zoning as a service
 
-> **New server, or publishing on the LGU's own domain?** Follow
-> [`INSTALL.md`](INSTALL.md) first — it walks through the domain, HTTPS, nginx,
-> firewall and backups in plain language. This file only covers the service
-templates.
+> **Windows office-LAN server (recommended for office-only use)?** Follow
+> [`windows/README.md`](windows/README.md) and run `deploy\windows\setup.ps1`.
+>
+> **Publishing on the LGU's own domain over HTTPS?** Follow
+> [`INSTALL.md`](INSTALL.md) — it walks through the domain, HTTPS, nginx,
+> firewall and backups in plain language. This file only covers the manual
+> service templates.
 
 Pick one of the two templates below, adjust the paths and user, then test a
 restart while nobody is encoding.

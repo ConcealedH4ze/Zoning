@@ -158,3 +158,11 @@ export function tokenState(tokenRow, record, module) {
   if (module === 'lc' && !record.decision) return { state: 'awaiting_decision' }
   return { state: 'valid' }
 }
+
+/** Prune qr_scans rows older than maxAgeDays so public verification stays bounded. */
+export function cleanupQrScans(maxAgeDays = config.qrScanRetentionDays) {
+  const days = Math.max(1, Number(maxAgeDays) || 365)
+  const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString()
+  const result = db.prepare('DELETE FROM qr_scans WHERE scanned_at < ?').run(cutoff)
+  return Number(result.changes || 0)
+}

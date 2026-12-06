@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowRight, Building2, FileText, ScrollText, ShieldCheck } from 'lucide-react'
 import { api } from '../lib/api.js'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { Alert, PageHeader, SectionCard, SkeletonBlock } from '../components/ui.jsx'
 
 const MODULES = [
@@ -16,6 +17,7 @@ export default function MonitoringDashboard() {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
+  useLiveRefresh(['records', 'za'], () => setReloadKey((key) => key + 1))
 
   useEffect(() => {
     let alive = true

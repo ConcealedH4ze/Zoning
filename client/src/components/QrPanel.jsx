@@ -101,7 +101,13 @@ export default function QrPanel({
           <div className="skeleton h-[188px] w-[188px]" />
         )}
       </div>
-      {qr?.content && /\/\/(localhost|127\.)/.test(qr.content) ? (
+      {qr?.content && !/^https?:\/\//i.test(qr.content) ? (
+        <p className="mt-1 rounded-md bg-[var(--warn-soft)] px-2.5 py-2 text-center text-[11.5px] leading-relaxed text-[var(--warn)]">
+          This QR code does not start with http:// or https://, so a phone will copy it as text instead of opening the
+          verification page. Set BASE_URL in .env to a full address (e.g. http://192.168.1.20:8080) or leave it blank
+          to auto-detect, then restart.
+        </p>
+      ) : qr?.content && /\/\/(localhost|127\.)/.test(qr.content) ? (
         <p className="mt-1 rounded-md bg-[var(--warn-soft)] px-2.5 py-2 text-center text-[11.5px] leading-relaxed text-[var(--warn)]">
           This link points at localhost, so a phone cannot open it. Set BASE_URL in .env to this server's LAN address
           and restart.

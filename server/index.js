@@ -3,10 +3,13 @@ import os from 'node:os'
 import path from 'node:path'
 import express from 'express'
 import cookieParser from 'cookie-parser'
-import { config, isPrivateAddress, lanAddress, qrBaseUrl } from './config.js'
+import { config, formatOrigin, isPrivateAddress, lanAddress, qrBaseUrl } from './config.js'
+import { startMdnsResponder } from './mdns.js'
 import { db } from './db.js'
-import { cleanupSessions } from './auth.js'
+import { cleanupSessions, requireAuth } from './auth.js'
+import { closeAllLiveClients, liveEventsHandler, liveEventsMiddleware } from './events.js'
 import { cleanupImports } from './excel.js'
+import { cleanupQrScans } from './qr.js'
 import { backupHealth, startBackupScheduler } from './backup.js'
 import { HttpError, wrap } from './util.js'
 import accounts from './routes/accounts.js'
@@ -76,25 +79,38 @@ if (process.env.ENFORCE_ORIGIN !== '0') {
   })
 }
 
+// Shared office PCs and proxies must never cache authenticated API JSON.
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store')
+  next()
+})
+
 app.get('/api/health', (req, res) => {
-  let dbSizeBytes = null
-  try {
-    dbSizeBytes = fs.statSync(config.dbPath).size
-  } catch {
-    /* the database file is created on first use */
-  }
-  const backup = backupHealth()
-  res.json({
+  const address = req.ip || req.socket?.remoteAddress || ''
+  const payload = {
     ok: true,
     app: 'OCPDC Zoning',
     time: new Date().toISOString(),
     uptimeSeconds: Math.round(process.uptime()),
-    dbSizeBytes,
-    // Publicly readable, so no paths or error text: just whether backups are healthy.
-    backupOk: !backup.stale && !backup.error && !backup.mirrorError,
-    backupAgeHours: backup.ageHours,
-  })
+  }
+  // Operational details (DB size, backup age) stay on the private/VPN network.
+  if (isPrivateAddress(address)) {
+    let dbSizeBytes = null
+    try {
+      dbSizeBytes = fs.statSync(config.dbPath).size
+    } catch {
+      /* the database file is created on first use */
+    }
+    const backup = backupHealth()
+    payload.dbSizeBytes = dbSizeBytes
+    payload.backupOk = !backup.stale && !backup.error && !backup.mirrorError
+    payload.backupAgeHours = backup.ageHours
+  }
+  res.json(payload)
 })
+
+app.get('/api/events', requireAuth, liveEventsHandler)
+app.use(liveEventsMiddleware)
 
 app.use('/api/auth', accounts)
 app.use('/api/users', users)
@@ -201,8 +217,10 @@ app.use((err, req, res, next) => {
 
 cleanupSessions()
 cleanupImports()
+cleanupQrScans()
 setInterval(cleanupSessions, 60 * 60 * 1000).unref()
 setInterval(cleanupImports, 60 * 60 * 1000).unref()
+setInterval(cleanupQrScans, 60 * 60 * 1000).unref()
 startBackupScheduler({
   info: (...args) => console.log(...args),
   error: (...args) => console.error(...args),
@@ -226,12 +244,15 @@ function preflight() {
     }
   } else {
     try {
-      const host = new URL(config.baseUrl).hostname
-      const known = ['localhost', '127.0.0.1', ...lanAddresses()]
+      const host = new URL(config.baseUrl).hostname.toLowerCase()
+      const known = ['localhost', '127.0.0.1', ...lanAddresses(), ...(config.mdnsHost ? [config.mdnsHost] : [])]
       if (!known.includes(host)) problems.push(`BASE_URL host ${host} is not an address of this computer (${known.join(', ')}).`)
     } catch {
       problems.push('BASE_URL is not a valid URL.')
     }
+  }
+  if (config.trustProxy && (!config.baseUrl || !config.baseUrl.startsWith('https://'))) {
+    problems.push('TRUST_PROXY=1 is set, but BASE_URL is not https:// — confirm the reverse proxy terminates HTTPS so session cookies are marked Secure.')
   }
   for (const [label, dir] of [
     ['Data', config.dataDir],
@@ -251,12 +272,19 @@ function preflight() {
   return problems
 }
 
+const hostIsLocalOnly = config.host === '127.0.0.1' || config.host === 'localhost' || config.host === '::1'
+let mdns = null
+
 const server = app.listen(config.port, config.host, () => {
+  if (config.mdnsHost && !hostIsLocalOnly) {
+    mdns = startMdnsResponder(config.mdnsHost)
+  }
   const addresses = lanAddresses()
   console.log(`\nOCPDC Zoning — City of Laoag`)
-  console.log(`  Local:   http://localhost:${config.port}`)
-  for (const address of addresses) console.log(`  Network: http://${address}:${config.port}`)
-  console.log(`  QR links: ${qrBaseUrl()}${config.baseUrl ? ' (BASE_URL)' : ' (detected address; set BASE_URL to change it)'}`)
+  console.log(`  Local:   ${formatOrigin('http', 'localhost', config.port)}`)
+  if (mdns) console.log(`  Office:  ${formatOrigin('http', mdns.hostname, config.port)} (mDNS)`)
+  for (const address of addresses) console.log(`  Network: ${formatOrigin('http', address, config.port)}`)
+  console.log(`  QR links: ${qrBaseUrl()}${config.baseUrl ? ' (BASE_URL)' : ' (auto-detected; set BASE_URL to change it)'}`)
   console.log(`  Database: ${config.dbPath}`)
   console.log(`  Backups:  ${config.backupDir}${config.backupMirrorDir ? ` (mirror ${config.backupMirrorDir})` : ''}`)
   const problems = preflight()
@@ -270,8 +298,13 @@ const server = app.listen(config.port, config.host, () => {
 })
 
 const shutdown = () => {
+  mdns?.stop()
+  closeAllLiveClients()
   server.close(() => process.exit(0))
   setTimeout(() => process.exit(0), 3000).unref()
 }
 process.on('SIGINT', shutdown)
 process.on('SIGTERM', shutdown)
+// Started by scripts/serve.js: when the supervisor stops or is killed, the IPC
+// channel closes and the server shuts down instead of being left orphaned.
+if (process.send) process.on('disconnect', shutdown)

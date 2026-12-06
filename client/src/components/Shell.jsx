@@ -27,6 +27,7 @@ import {
 } from 'lucide-react'
 import { api } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
+import { useLiveRefresh, useRealtimeStatus } from '../lib/realtime.js'
 import { useTheme } from '../lib/theme.jsx'
 import { TEXT_SIZES, useDisplay } from '../lib/display.jsx'
 import { cx, initials } from '../lib/format.js'
@@ -93,6 +94,19 @@ function SidebarContent({ onNavigate, onChangePassword, collapsed = false, onTog
   const [query, setQuery] = useState('')
   const [pendingUsers, setPendingUsers] = useState(0)
   const canManageUsers = Boolean(user?.permissions?.canManageUsers)
+  const liveStatus = useRealtimeStatus()
+
+  useLiveRefresh(
+    ['users'],
+    () => {
+      if (!canManageUsers) return
+      api
+        .get('/users/pending-count')
+        .then((result) => setPendingUsers(Number(result?.count || 0)))
+        .catch(() => {})
+    },
+    { enabled: canManageUsers },
+  )
 
   useEffect(() => {
     if (!canManageUsers) {
@@ -159,7 +173,19 @@ function SidebarContent({ onNavigate, onChangePassword, collapsed = false, onTog
         </div>
       ) : (
         <div className="flex items-center justify-between gap-2 pb-5 pl-4 pr-2 pt-5">
-          <Brand />
+          <div className="flex min-w-0 items-center gap-2">
+            <Brand />
+            {liveStatus !== 'disconnected' ? (
+              <span
+                className={cx(
+                  'h-2 w-2 shrink-0 rounded-full',
+                  liveStatus === 'connected' ? 'bg-emerald-500' : 'animate-pulse bg-amber-400',
+                )}
+                title={liveStatus === 'connected' ? 'Live updates connected' : 'Reconnecting live updates…'}
+                aria-label={liveStatus === 'connected' ? 'Live updates connected' : 'Reconnecting live updates'}
+              />
+            ) : null}
+          </div>
           {onToggleCollapse ? (
             <button
               type="button"
@@ -463,6 +489,18 @@ export default function Shell() {
       window.removeEventListener('za-inbox-updated', loadCount)
     }
   }, [isZa, user?.id, location.pathname])
+
+  useLiveRefresh(
+    ['za', 'records'],
+    () => {
+      if (!isZa) return
+      api
+        .get('/za/inbox')
+        .then((data) => setInboxCount(Number(data.totalActionable) || 0))
+        .catch(() => {})
+    },
+    { enabled: isZa },
+  )
 
   useEffect(() => {
     setDrawerOpen(false)

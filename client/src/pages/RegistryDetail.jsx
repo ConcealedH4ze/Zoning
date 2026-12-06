@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ArrowLeft, ShieldCheck } from 'lucide-react'
 import { api } from '../lib/api.js'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { formatDate, formatDateTime, formatMoney, formatNumber } from '../lib/format.js'
 import { Alert, CardSkeleton, DetailRow, PageHeader, SectionCard } from '../components/ui.jsx'
 
@@ -28,6 +29,8 @@ export default function RegistryDetail() {
   const [record, setRecord] = useState(null)
   const [monitoringViews, setMonitoringViews] = useState([])
   const [error, setError] = useState('')
+  const [reloadKey, setReloadKey] = useState(0)
+  useLiveRefresh(['records'], () => setReloadKey((current) => current + 1))
 
   useEffect(() => {
     let alive = true
@@ -48,7 +51,7 @@ export default function RegistryDetail() {
     return () => {
       alive = false
     }
-  }, [key, id])
+  }, [key, id, reloadKey])
 
   if (error) {
     return (

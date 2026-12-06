@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { ArrowRight, Building2, ClipboardList, FileText, Plus, ScrollText, Wallet } from 'lucide-react'
 import { api } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { formatDate, formatMoney, monthLabel } from '../lib/format.js'
 import { MODULE_LIST } from '../modules.js'
 import { Alert, PageHeader, SectionCard, SkeletonBlock, StatusBadge } from '../components/ui.jsx'
@@ -109,6 +110,7 @@ export default function Dashboard() {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
+  useLiveRefresh(['records', 'za', 'settings'], () => setReloadKey((key) => key + 1))
   // The office rarely needs all three registries on screen at once, so the
   // dashboard can be narrowed to the modules a person actually works with.
   const [shown, setShown] = useState(ALL_MODULES)

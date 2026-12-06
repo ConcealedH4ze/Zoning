@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react'
 import { api, downloadFile } from '../lib/api.js'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { useToast } from '../lib/toast.jsx'
 import { formatDate, formatDateTime } from '../lib/format.js'
 import { Alert, Badge, Button, CardSkeleton, PageHeader, Pagination } from '../components/ui.jsx'
@@ -117,6 +118,9 @@ export default function MonitoringInspections() {
     return params.toString()
   }, [moduleFilter, debouncedQ, filters.from, filters.to, filters.barangay_id, filters.decision, sort, dir, page, pageSize])
 
+  const [reloadKey, setReloadKey] = useState(0)
+  useLiveRefresh(['records'], () => setReloadKey((key) => key + 1))
+
   useEffect(() => {
     const controller = new AbortController()
     setLoading(true)
@@ -134,7 +138,7 @@ export default function MonitoringInspections() {
         if (!controller.signal.aborted) setLoading(false)
       })
     return () => controller.abort()
-  }, [query, page])
+  }, [query, page, reloadKey])
 
   const changeTab = (nextModule) => {
     setSearchParams(nextModule ? { module: nextModule } : {}, { replace: true })

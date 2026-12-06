@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowDown, ArrowUp, ArrowUpDown, Building2, Download, FileText, Search, ShieldCheck, ScrollText, X } from 'lucide-react'
 import { downloadFile, api } from '../lib/api.js'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { useToast } from '../lib/toast.jsx'
 import { formatDate, formatNumber } from '../lib/format.js'
 import { Alert, Button, CardSkeleton, PageHeader, Pagination } from '../components/ui.jsx'
@@ -74,6 +75,9 @@ export default function Registry() {
     return params.toString()
   }, [filters, sort, dir, page, pageSize])
 
+  const [reloadKey, setReloadKey] = useState(0)
+  useLiveRefresh(['records'], () => setReloadKey((key) => key + 1))
+
   useEffect(() => {
     const controller = new AbortController()
     setLoading(true)
@@ -91,7 +95,7 @@ export default function Registry() {
         if (!controller.signal.aborted) setLoading(false)
       })
     return () => controller.abort()
-  }, [moduleKey, query, page])
+  }, [moduleKey, query, page, reloadKey])
 
   const changeTab = (key) => {
     setSearchParams(key === 'lc' ? {} : { module: key }, { replace: true })

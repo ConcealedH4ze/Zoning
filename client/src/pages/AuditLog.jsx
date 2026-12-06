@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Download, LogOut, ScrollText } from 'lucide-react'
 import { api, downloadFile, saveBlob } from '../lib/api.js'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { useAuth } from '../lib/auth.jsx'
 import { useToast } from '../lib/toast.jsx'
 import { formatDateTime } from '../lib/format.js'
@@ -99,7 +100,9 @@ export default function AuditLog() {
   const [sessions, setSessions] = useState(null)
   const [integrity, setIntegrity] = useState(null)
   const [error, setError] = useState('')
+  const [reloadKey, setReloadKey] = useState(0)
   const canManageSessions = user?.role === 'admin' || user?.role === 'za'
+  useLiveRefresh(['audit'], () => setReloadKey((key) => key + 1))
 
   const loadSessions = () => {
     if (!canManageSessions) return
@@ -130,7 +133,7 @@ export default function AuditLog() {
       alive = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canManageSessions])
+  }, [canManageSessions, reloadKey])
 
   const exportAudit = async () => {
     try {

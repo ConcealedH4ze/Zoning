@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { DatabaseBackup, KeyRound, ShieldCheck, UserCheck, Users } from 'lucide-react'
 import { api } from '../lib/api.js'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { useAuth } from '../lib/auth.jsx'
 import { formatDateTime } from '../lib/format.js'
 import { Alert, Badge, Button, PageHeader, SectionCard, SkeletonBlock } from '../components/ui.jsx'
@@ -36,6 +37,7 @@ export default function AdminHome() {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
+  useLiveRefresh(['users', 'backups', 'audit', 'settings'], () => setReloadKey((key) => key + 1))
 
   useEffect(() => {
     let alive = true

@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '../lib/api.js'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { useAuth } from '../lib/auth.jsx'
 import { MODULES } from '../modules.js'
 import { cx, formatDate, formatDateTime, formatMoney, formatNumber, todayISO } from '../lib/format.js'
@@ -118,6 +119,7 @@ export default function RecordList({ moduleKey }) {
   const [lookups, setLookups] = useState({ barangays: [], classifications: [] })
   const [inspectors, setInspectors] = useState([])
   const [reloadKey, setReloadKey] = useState(0)
+  useLiveRefresh(['records'], () => setReloadKey((key) => key + 1), { module: moduleKey })
   const [importOpen, setImportOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const hasData = useRef(false)

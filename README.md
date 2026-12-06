@@ -1,8 +1,10 @@
 # OCPDC Zoning — City of Laoag
 
-Offline web system for encoding **Locational Clearances (LC)**, **Occupancy Permits (OP)**, **Zoning Certificates (ZC)** and **business Monitoring** records, with shared drafts and autosave, automatic status and QR assignment, public token verification, ZA-only Decision and Remarks, multiple OR receipts per record, certificate printing on the official forms, reports, a review queue and Excel import/export.
+## Introduction
 
-Built for a single office PC or small server on the LGU Laoag local network. No cloud services, no external CDNs; fonts, icons and scripts are all served from this machine.
+**OCPDC Zoning** is an offline-first web application built for the **Office of the City Planning and Development Coordinator (OCPDC)** of the City of Laoag, Ilocos Norte. It digitizes and centralizes the office's core zoning workflows—managing **Locational Clearances (LC)**, **Occupancy Permits (OP)**, **Zoning Certificates (ZC)**, and **business Monitoring** inspections—replacing scattered spreadsheets and manual tracking with a unified, role-based system.
+
+Staff can collaboratively encode records with automatic draft saving, track multiple official receipts per transaction, generate tamper-resistant QR codes for certificate verification, print official clearances and certificates directly onto blank paper or pre-printed forms, import and export Excel workbooks, and produce collection and compliance reports. The system runs entirely on a single office PC or small server on the LGU Laoag local network with no cloud services or external internet dependencies.
 
 ---
 
@@ -333,6 +335,16 @@ DB_PATH=./data/scratch.db PORT=8090 node server/index.js
 4. The server address in QR codes is chosen by LGU IT through `BASE_URL`; when it is blank the server uses its own LAN address, and the `QR links:` startup line shows the result.
 5. Use individual accounts only — no shared logins — so the audit trail stays meaningful.
 6. For a plain-language, step-by-step walkthrough of installing on one office PC, configuring backups, and enabling free remote access, see [Local Deployment and Remote Access Guide](docs/LOCAL-DEPLOYMENT-GUIDE.md).
+
+---
+
+## Credits
+
+Developed by:
+
+- **Tyler Tacata**
+- **James Dyniel Molina**
+- **Ari Castro**
 
 ---
 

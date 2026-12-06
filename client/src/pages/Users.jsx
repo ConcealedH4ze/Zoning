@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { CheckCircle2, KeyRound, ShieldCheck, UserCheck, UserX } from 'lucide-react'
 import { api } from '../lib/api.js'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { useAuth } from '../lib/auth.jsx'
 import { useToast } from '../lib/toast.jsx'
 import { cx, formatDate, initials } from '../lib/format.js'
@@ -284,6 +285,10 @@ export default function Users() {
     if (permissions?.canManageUsers) load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [permissions?.canManageUsers])
+
+  useLiveRefresh(['users'], () => {
+    if (permissions?.canManageUsers) load()
+  }, { enabled: Boolean(permissions?.canManageUsers) })
 
   if (!permissions?.canManageUsers) return <Navigate to="/" replace />
 

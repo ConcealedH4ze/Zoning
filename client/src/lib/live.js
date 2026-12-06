@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from './api.js'
+import { useLiveRefresh } from './realtime.js'
 
 const numericText = (value) => /^-?\d+(\.\d+)?$/.test(value.replace(/[,\s]/g, ''))
 
@@ -320,26 +321,29 @@ export function useRecordLive({ moduleKey, recordId, enabled = true, source, onR
     }
   }, [moduleKey, recordId, enabled])
 
-  useEffect(() => {
-    if (!enabled || !recordId) return undefined
-    let alive = true
-    const check = async () => {
-      if (document.visibilityState === 'hidden') return
-      try {
-        const result = await api.get(`/${moduleKey}/${recordId}`)
-        if (!alive) return
-        const current = sourceRef.current
-        if (current && result.record.version !== current.version) remoteRef.current?.(result.record)
-      } catch {
-        /* polling is best effort */
-      }
-    }
-    const timer = setInterval(check, 12000)
-    return () => {
-      alive = false
-      clearInterval(timer)
+  const checkRemote = useCallback(async () => {
+    if (!enabled || !recordId || document.visibilityState === 'hidden') return
+    try {
+      const result = await api.get(`/${moduleKey}/${recordId}`)
+      const current = sourceRef.current
+      if (current && result.record.version !== current.version) remoteRef.current?.(result.record)
+    } catch {
+      /* live sync is best effort */
     }
   }, [moduleKey, recordId, enabled])
+
+  useLiveRefresh(['records'], checkRemote, {
+    debounceMs: 250,
+    module: moduleKey,
+    recordId,
+    enabled: Boolean(enabled && recordId),
+  })
+
+  useEffect(() => {
+    if (!enabled || !recordId) return undefined
+    const timer = setInterval(checkRemote, 30000)
+    return () => clearInterval(timer)
+  }, [checkRemote, enabled, recordId])
 
   return editors
 }

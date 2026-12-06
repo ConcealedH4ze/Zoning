@@ -1,5 +1,11 @@
 # Putting the Zoning system online — a step-by-step guide
 
+> **Office-LAN Windows PC setup?** If you are running the server on an office
+> Windows PC with no public domain or internet exposure, use
+> [`windows/README.md`](windows/README.md) and `deploy\windows\setup.ps1`
+> instead. This guide covers the **deferred remote / HTTPS** deployment with a
+> public domain and nginx.
+
 This guide is written for someone who is not a server expert. Follow it in order.
 Every grey box is a command: copy the whole line, paste it into the server's black
 window (the "terminal"), and press **Enter**.

@@ -27,7 +27,48 @@ const FAILURE_WINDOW_MS = 10 * 60_000
 const LOCKOUT_MS = 10 * 60_000
 const MAX_ACCOUNT_FAILURES = 5
 const MAX_ADDRESS_FAILURES = 50
+const MAX_TRACKED_KEYS = 5000
+const REGISTER_WINDOW_MS = 60 * 60_000
+const SETUP_WINDOW_MS = 60_000
+const MAX_SETUP_PER_MIN = 60
 const attempts = new Map()
+const registerWindows = new Map()
+const setupWindows = new Map()
+
+function pruneMap(map, maxAgeMs) {
+  if (map.size < MAX_TRACKED_KEYS) return
+  const now = Date.now()
+  for (const [key, entry] of map) {
+    if (now - (entry.firstAt || 0) > maxAgeMs && (!entry.lockedUntil || entry.lockedUntil <= now)) {
+      map.delete(key)
+    }
+  }
+  if (map.size >= MAX_TRACKED_KEYS) {
+    // Drop oldest entries so memory stays bounded under distributed abuse.
+    const drop = map.size - Math.floor(MAX_TRACKED_KEYS * 0.8)
+    let removed = 0
+    for (const key of map.keys()) {
+      map.delete(key)
+      removed += 1
+      if (removed >= drop) break
+    }
+  }
+}
+
+function hitFixedWindow(map, key, windowMs, limit) {
+  const now = Date.now()
+  pruneMap(map, windowMs)
+  const existing = map.get(key)
+  if (!existing || now - existing.firstAt >= windowMs) {
+    map.set(key, { count: 1, firstAt: now })
+    return { allowed: true, retryAfterSeconds: 0 }
+  }
+  if (existing.count >= limit) {
+    return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((existing.firstAt + windowMs - now) / 1000)) }
+  }
+  existing.count += 1
+  return { allowed: true, retryAfterSeconds: 0 }
+}
 
 function readAttempt(key) {
   const entry = attempts.get(key)
@@ -41,6 +82,7 @@ function readAttempt(key) {
 }
 
 function noteFailure(key) {
+  pruneMap(attempts, FAILURE_WINDOW_MS)
   const now = Date.now()
   const entry = readAttempt(key) || { count: 0, firstAt: now, lockedUntil: 0 }
   entry.count += 1
@@ -66,6 +108,8 @@ function clearAttempts(...keys) {
 
 export function resetLoginAttempts() {
   attempts.clear()
+  registerWindows.clear()
+  setupWindows.clear()
 }
 
 function validateRegistration(body, isFirst = false) {
@@ -95,6 +139,12 @@ const ROLE_LABELS = { za: 'Zoning Administrator', admin: 'Administrator' }
 router.get(
   '/setup',
   wrap(async (req, res) => {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown'
+    const gate = hitFixedWindow(setupWindows, ip, SETUP_WINDOW_MS, MAX_SETUP_PER_MIN)
+    if (!gate.allowed) {
+      res.setHeader('Retry-After', String(gate.retryAfterSeconds))
+      throw new HttpError(429, 'Too many requests. Please try again shortly.', { code: 'rate_limited' })
+    }
     const count = userCount()
     const allowed = count === 0 ? SETUP_ROLES : SELF_REGISTER_ROLES
     const placeholders = allowed.map(() => '?').join(', ')
@@ -105,6 +155,7 @@ router.get(
     res.json({
       needsSetup: count === 0,
       userCount: count,
+      registrationOpen: count === 0 ? true : config.registrationOpen,
       roles,
       defaultRole: count === 0 ? 'za' : SELF_REGISTER_ROLES[0],
     })
@@ -115,6 +166,35 @@ router.post(
   '/register',
   wrap(async (req, res) => {
     const first = userCount() === 0
+    if (!first) {
+      const ip = req.ip || req.socket?.remoteAddress || 'unknown'
+      if (!config.registrationOpen) {
+        recordAudit({
+          entityType: 'user',
+          entityId: 0,
+          action: 'register_refused',
+          field: 'registration_open',
+          newValue: String(req.body?.username || '').trim().slice(0, 60) || ip,
+          userId: null,
+        })
+        throw new HttpError(403, 'Self-registration is closed. Ask an administrator to create your account.', {
+          code: 'registration_closed',
+        })
+      }
+      const gate = hitFixedWindow(registerWindows, ip, REGISTER_WINDOW_MS, config.registerRateLimit)
+      if (!gate.allowed) {
+        recordAudit({
+          entityType: 'user',
+          entityId: 0,
+          action: 'register_rate_limited',
+          field: 'ip',
+          newValue: ip,
+          userId: null,
+        })
+        res.setHeader('Retry-After', String(gate.retryAfterSeconds))
+        throw new HttpError(429, 'Too many registration attempts. Please try again later.', { code: 'rate_limited' })
+      }
+    }
     const { name, username, password, role } = validateRegistration(req.body, first)
     const normalized = username.toLowerCase()
     const existing = db.prepare('SELECT id FROM users WHERE username_norm = ?').get(normalized)

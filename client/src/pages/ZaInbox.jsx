@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertCircle, Check, RefreshCw } from 'lucide-react'
 import { api } from '../lib/api.js'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { useToast } from '../lib/toast.jsx'
 import { Alert, Badge, Button, PageHeader, SectionCard, SkeletonBlock } from '../components/ui.jsx'
 import { MODULES } from '../modules.js'
@@ -63,6 +64,7 @@ export default function ZaInbox() {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
+  useLiveRefresh(['za', 'records', 'review'], () => setReloadKey((key) => key + 1))
 
   useEffect(() => {
     let alive = true

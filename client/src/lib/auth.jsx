@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { api } from './api.js'
+import { connectRealtime, disconnectRealtime } from './realtime.js'
 import { clearZaBypass } from './zaLock.js'
 
 const AuthContext = createContext(null)
@@ -32,12 +33,21 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     const onUnauthorized = () => {
+      disconnectRealtime()
       setExpired(true)
       setUser(null)
     }
     window.addEventListener('laoag:unauthorized', onUnauthorized)
     return () => window.removeEventListener('laoag:unauthorized', onUnauthorized)
   }, [])
+
+  useEffect(() => {
+    if (user) connectRealtime()
+    else disconnectRealtime()
+    return () => {
+      if (!user) disconnectRealtime()
+    }
+  }, [user])
 
   const login = useCallback(async (username, password) => {
     const data = await api.post('/auth/login', { username, password })

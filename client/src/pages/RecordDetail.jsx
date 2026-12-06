@@ -16,6 +16,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { api, downloadFile, saveBlob } from '../lib/api.js'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { useAuth } from '../lib/auth.jsx'
 import { useToast } from '../lib/toast.jsx'
 import { MODULES } from '../modules.js'
@@ -648,6 +649,7 @@ export default function RecordDetail({ moduleKey }) {
   const [deleting, setDeleting] = useState(false)
   const [history, setHistory] = useState(null)
   const [refreshKey, setRefreshKey] = useState(0)
+  useLiveRefresh(['records'], () => setRefreshKey((key) => key + 1), { module: moduleKey, recordId: id })
   const [zaSavingField, setZaSavingField] = useState('')
   const [releaseBusy, setReleaseBusy] = useState('')
   const [undoOpen, setUndoOpen] = useState(false)

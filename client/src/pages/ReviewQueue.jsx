@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Check, X } from 'lucide-react'
 import { api } from '../lib/api.js'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { useAuth } from '../lib/auth.jsx'
 import { useToast } from '../lib/toast.jsx'
 import { Alert, PageHeader, SectionCard, SkeletonBlock } from '../components/ui.jsx'
@@ -22,6 +23,7 @@ export default function ReviewQueue() {
   const [bulkReason, setBulkReason] = useState('')
   const [bulkBusy, setBulkBusy] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
+  useLiveRefresh(['review', 'records'], () => setReloadKey((key) => key + 1))
 
   useEffect(() => {
     let alive = true
