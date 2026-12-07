@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Printer } from 'lucide-react'
 import { api, downloadFile, downloadFilePost, saveBlob } from '../lib/api.js'
 import { useToast } from '../lib/toast.jsx'
@@ -231,10 +232,19 @@ export default function CertificatePrintDialog({ open, onClose, moduleKey, recor
                       ) : null}
                       {unresolved.map((slot) => (
                         <li key={`unresolved-${slot.slot}`}>
-                          No {slot.officeLabel} is on file for {formatDate(documentInfo.date)}.
+                          {slot.hasDraft
+                            ? `No active ${slot.officeLabel} for ${formatDate(documentInfo.date)} — activate the draft in Signatories.`
+                            : `No ${slot.officeLabel} is on file for ${formatDate(documentInfo.date)}.`}
                         </li>
                       ))}
                     </ul>
+                    {canTune && unresolved.length ? (
+                      <div className="mt-2">
+                        <Link to="/signatories" onClick={onClose} className="btn btn-secondary btn-sm">
+                          Open Signatories
+                        </Link>
+                      </div>
+                    ) : null}
                   </Alert>
                 ) : null}
 
@@ -253,7 +263,9 @@ export default function CertificatePrintDialog({ open, onClose, moduleKey, recor
                           ) : null}
                         </>
                       ) : (
-                        <p className="mt-0.5 text-[12px] text-[var(--danger)]">No term on file for this date.</p>
+                        <p className="mt-0.5 text-[12px] text-[var(--danger)]">
+                          {slot.hasDraft ? 'Draft term waiting in Signatories — activate it first.' : 'No term on file for this date.'}
+                        </p>
                       )}
                       {canTune && optionFor.get(slot.slot)?.terms?.length ? (
                         <Select

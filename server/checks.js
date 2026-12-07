@@ -298,7 +298,7 @@ export function listChecks({ module = null, recordId = null, limit = 200 } = {})
           WHERE deleted_at IS NULL AND status = 'complete'`,
       )
       .all()) {
-      if (row.document_date && ISO_DATE.test(row.document_date) && row.document_date > today) {
+      if (key !== 'op' && row.document_date && ISO_DATE.test(row.document_date) && row.document_date > today) {
         push({
           kind: 'impossible_date',
           module: key,

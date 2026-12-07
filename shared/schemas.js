@@ -262,19 +262,11 @@ export const opCompleteSchema = z
     version: version(),
   })
   .superRefine((value, ctx) => {
-    notFuture(value.date_issued, ctx, 'date_issued', 'The date issued')
     if (value.date_received && value.date_issued && value.date_received > value.date_issued) {
       ctx.addIssue({
         code: 'custom',
         path: ['date_received'],
         message: 'The date of receipt cannot be later than the date issued.',
-      })
-    }
-    if (value.or_date && value.date_issued && value.or_date < value.date_issued) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['or_date'],
-        message: 'OR date cannot be earlier than the date issued.',
       })
     }
     if (!value.lc_id && !value.lc_no) {
@@ -318,13 +310,6 @@ export const opDraftSchema = z
         code: 'custom',
         path: ['date_received'],
         message: 'The date of receipt cannot be later than the date issued.',
-      })
-    }
-    if (value.or_date && value.date_issued && value.or_date < value.date_issued) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['or_date'],
-        message: 'OR date cannot be earlier than the date issued.',
       })
     }
   })

@@ -75,6 +75,19 @@ function activeTermRows(officeKey) {
     .all(officeKey)
 }
 
+function hasDraftTermForDate(officeKey, date) {
+  const drafts = db
+    .prepare("SELECT effective_from, effective_to FROM official_terms WHERE office_key = ? AND status = 'draft'")
+    .all(officeKey)
+  return drafts.some((row) => {
+    const from = row.effective_from ? String(row.effective_from).slice(0, 10) : ''
+    const to = row.effective_to ? String(row.effective_to).slice(0, 10) : null
+    if (!from || from > date) return false
+    if (to && to < date) return false
+    return true
+  })
+}
+
 /**
  * Resolve every signature slot for one certificate.
  *
@@ -127,9 +140,12 @@ export function resolveForDocument(module, record, { user = null, overrides = {}
 
     const term = chosenRow ? publicTerm(chosenRow) : null
     const office = officeByKey(slot.office)
+    const hasDraft = !term && hasDraftTermForDate(slot.office, date)
     let warning = null
     if (!term) {
-      warning = `No ${office.label} is on file for ${date}.`
+      warning = hasDraft
+        ? `No ${office.label} is active for ${date} (a draft term is waiting in Signatories).`
+        : `No ${office.label} is on file for ${date}.`
       if (slot.required) warnings.push(warning)
     } else if (result.hasOverlap && !overridden) {
       warning = `Two ${office.label} terms cover ${date}; the latest one was used.`
@@ -153,6 +169,7 @@ export function resolveForDocument(module, record, { user = null, overrides = {}
       label: slot.label,
       required: Boolean(slot.required),
       term: term || null,
+      hasDraft,
       options: rows.map(publicTerm),
       overridden,
       warning,
@@ -162,7 +179,9 @@ export function resolveForDocument(module, record, { user = null, overrides = {}
 
   const blockedSlot = resolved.find((entry) => entry.required && !entry.term)
   const blockReason = blockedSlot
-    ? `No ${blockedSlot.officeLabel} is in force on ${date}. Add the term in Signatories, or choose one as the Zoning Administrator.`
+    ? blockedSlot.hasDraft
+      ? `No ${blockedSlot.officeLabel} is active for ${date}. A draft term is waiting in Signatories — open Signatories and activate it.`
+      : `No ${blockedSlot.officeLabel} is in force on ${date}. Add the term in Signatories, or choose one as the Zoning Administrator.`
     : null
 
   return {

@@ -90,7 +90,7 @@ export default function QrPanel({
       description={
         draft
           ? 'Draft locator. This code does not make the record valid.'
-          : 'Scan to open the public verification page.'
+          : 'Scan to read or copy the form details offline.'
       }
       actions={statusBadge}
     >
@@ -101,18 +101,6 @@ export default function QrPanel({
           <div className="skeleton h-[188px] w-[188px]" />
         )}
       </div>
-      {qr?.content && !/^https?:\/\//i.test(qr.content) ? (
-        <p className="mt-1 rounded-md bg-[var(--warn-soft)] px-2.5 py-2 text-center text-[11.5px] leading-relaxed text-[var(--warn)]">
-          This QR code does not start with http:// or https://, so a phone will copy it as text instead of opening the
-          verification page. Set BASE_URL in .env to a full address (e.g. http://192.168.1.20:8080) or leave it blank
-          to auto-detect, then restart.
-        </p>
-      ) : qr?.content && /\/\/(localhost|127\.)/.test(qr.content) ? (
-        <p className="mt-1 rounded-md bg-[var(--warn-soft)] px-2.5 py-2 text-center text-[11.5px] leading-relaxed text-[var(--warn)]">
-          This link points at localhost, so a phone cannot open it. Set BASE_URL in .env to this server's LAN address
-          and restart.
-        </p>
-      ) : null}
       {draft ? (
         <p className="mt-3 rounded-md bg-[var(--warn-soft)] px-2.5 py-2 text-center text-[12px] leading-relaxed text-[var(--warn)]">
           This QR does not indicate an approved or valid document.

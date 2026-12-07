@@ -46,6 +46,7 @@ function documentPreview(module, record, user) {
     officeLabel: slot.officeLabel,
     required: slot.required,
     term: slot.term,
+    hasDraft: Boolean(slot.hasDraft),
     overridden: slot.overridden,
     warning: slot.warning,
   }))

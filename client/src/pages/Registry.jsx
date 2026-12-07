@@ -339,7 +339,7 @@ export default function Registry() {
           <CardSkeleton rows={7} />
         ) : (
           <>
-            <div className={`overflow-x-auto transition-opacity ${loading ? 'opacity-55' : ''}`} aria-busy={loading}>
+            <div className={`overflow-x-auto [container-type:inline-size] transition-opacity ${loading ? 'opacity-55' : ''}`} aria-busy={loading}>
               <table className="table">
                 <thead>
                   <tr>
@@ -365,11 +365,13 @@ export default function Registry() {
                 <tbody>
                   {data.rows.length === 0 ? (
                     <tr>
-                      <td colSpan={columns.length} className="px-6 py-14 text-center">
-                        <p className="text-[15px] font-semibold">No approved records match</p>
-                        <p className="mt-1 text-[13.5px] text-[var(--ink-3)]">
-                          Only records the Zoning Administrator has approved appear here.
-                        </p>
+                      <td colSpan={columns.length} className="!p-0">
+                        <div className="sticky left-0 w-[100cqw] px-6 py-14 text-center">
+                          <p className="text-[15px] font-semibold">No approved records match</p>
+                          <p className="mt-1 text-[13.5px] text-[var(--ink-3)]">
+                            Only records the Zoning Administrator has approved appear here.
+                          </p>
+                        </div>
                       </td>
                     </tr>
                   ) : (

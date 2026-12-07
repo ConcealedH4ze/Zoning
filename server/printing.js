@@ -14,7 +14,7 @@ import { db, getSetting } from './db.js'
 import { config } from './config.js'
 import { HttpError, nowIso } from './util.js'
 import { certificateDocumentIssues } from './certificateDocuments.js'
-import { activeToken, verificationUrl, qrBuffer } from './qr.js'
+import { activeToken, verificationUrl, qrBufferForRecord } from './qr.js'
 import { assetFilePath, getAssetByHash } from './assets.js'
 import { resolveForDocument } from './signatories.js'
 import { renderCertificateDocument } from './certificateDocuments.js'
@@ -384,7 +384,7 @@ export async function renderDocumentPdf(module, record, { printer = null, user =
     })
   }
   const tokenRow = activeToken(module, record.id)
-  const qrImage = tokenRow ? await qrBuffer(tokenRow.token) : null
+  const qrImage = tokenRow ? await qrBufferForRecord(module, record, { user, includeDecision: true }) : null
   const pdf = await renderCertificateDocument(module, record, {
     printer,
     signatories: resolved.slots,
@@ -543,7 +543,7 @@ export async function renderPdfResolved(module, record, options = {}) {
   const values = recordValues(module, record, options.user)
   const isZa = options.user?.role === 'za'
   const mode = options.mode === 'full' ? 'full' : 'form'
-  const qrImage = tokenRow ? await qrBuffer(tokenRow.token) : null
+  const qrImage = tokenRow ? await qrBufferForRecord(module, record, { user: options.user }) : null
 
   return collectPdf((doc) => {
     doc.addPage({ size: [pageSizePt(layout).widthPt, pageSizePt(layout).heightPt], margin: 0 })

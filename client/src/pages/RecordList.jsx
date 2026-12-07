@@ -974,7 +974,7 @@ export default function RecordList({ moduleKey }) {
           <CardSkeleton rows={7} />
         ) : (
           <>
-            <div className={cx('overflow-x-auto transition-opacity', loading && 'opacity-55')} aria-busy={loading}>
+            <div className={cx('overflow-x-auto [container-type:inline-size] transition-opacity', loading && 'opacity-55')} aria-busy={loading}>
               <table className="table">
                 <thead>
                   <tr>
@@ -1005,8 +1005,8 @@ export default function RecordList({ moduleKey }) {
                 <tbody>
                   {data.rows.length === 0 ? (
                     <tr>
-                      <td colSpan={columns.length + 1} className="p-0">
-                        <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
+                      <td colSpan={columns.length + 1} className="!p-0">
+                        <div className="sticky left-0 flex w-[100cqw] flex-col items-center justify-center px-6 py-16 text-center">
                           <div className="mb-4 grid h-11 w-11 place-items-center rounded-full border border-[var(--border)] bg-[var(--surface-2)] text-[var(--ink-3)]">
                             <EmptyIcon size={20} strokeWidth={1.6} />
                           </div>

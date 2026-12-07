@@ -381,9 +381,6 @@ export default function OPForm({ embedded = false, onClose }) {
   const savedLc = Boolean(source && (source.lc_id || source.lc_no))
   const isComplete = source?.status === 'complete'
   const softWarnings = []
-  if (form.date_issued && form.date_issued > todayISO()) {
-    softWarnings.push('The issue date is in the future. Please check the year.')
-  }
 
   if (loading) {
     return (

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Plus, Trash2, Upload } from 'lucide-react'
+import { Check, Plus, Trash2, Upload } from 'lucide-react'
 import { api } from '../lib/api.js'
 import { useToast } from '../lib/toast.jsx'
 import { Alert, Button, Field, Input, SectionCard, Select, SkeletonBlock, Textarea } from './ui.jsx'
@@ -90,6 +90,36 @@ export default function SignatoriesPanel() {
     }
   }
 
+  const activate = async (term) => {
+    setBusy(`activate-${term.id}`)
+    try {
+      await api.patch(`/signatories/${term.id}`, { status: 'active' })
+      toast(`${term.fullName} is now active for printed certificates.`, 'success')
+      await load()
+    } catch (requestError) {
+      toast(requestError.message, 'error')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const activateAllDrafts = async () => {
+    const drafts = data?.offices?.flatMap((office) => office.terms.filter((term) => term.status === 'draft')) || []
+    if (!drafts.length) return
+    setBusy('activate-all')
+    try {
+      for (const term of drafts) {
+        await api.patch(`/signatories/${term.id}`, { status: 'active' })
+      }
+      toast(`${drafts.length} ${drafts.length === 1 ? 'signatory' : 'signatories'} activated.`, 'success')
+      await load()
+    } catch (requestError) {
+      toast(requestError.message, 'error')
+    } finally {
+      setBusy('')
+    }
+  }
+
   const confirmRemove = async () => {
     if (!removing) return
     setBusy('remove')
@@ -116,8 +146,28 @@ export default function SignatoriesPanel() {
     return <SkeletonBlock className="h-72 w-full" />
   }
 
+  const draftCount = data.offices.reduce(
+    (sum, office) => sum + office.terms.filter((term) => term.status === 'draft').length,
+    0,
+  )
+
   return (
     <div className="space-y-4">
+      {draftCount > 0 ? (
+        <Alert
+          tone="warn"
+          title={`${draftCount} ${draftCount === 1 ? 'signatory is' : 'signatories are'} still in draft`}
+          action={
+            <Button size="sm" variant="primary" onClick={activateAllDrafts} loading={busy === 'activate-all'}>
+              <Check size={14} /> Activate all
+            </Button>
+          }
+        >
+          Draft signatories do not appear on printed certificates until activated. Confirm each name and position below,
+          then click Activate.
+        </Alert>
+      ) : null}
+
       <Alert tone="info" title="Officers and CPDC coordinators">
         Add the officers and CPDC coordinators who sign certificates. If an employee retires or leaves, remove them from
         the list here so they no longer appear when printing.
@@ -152,6 +202,15 @@ export default function SignatoriesPanel() {
                       <td>
                         <p className="font-medium">
                           {term.fullName}
+                          {term.status === 'draft' ? (
+                            <span className="ml-2 rounded border border-[var(--warn-border)] bg-[var(--warn-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--warn)]">
+                              Draft
+                            </span>
+                          ) : term.status === 'retired' ? (
+                            <span className="ml-2 rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink-3)]">
+                              Retired
+                            </span>
+                          ) : null}
                           {term.actingMode !== 'none' ? (
                             <span className="ml-2 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] text-[var(--accent)]">
                               {term.actingMode === 'oic' ? 'OIC' : 'Acting'}
@@ -162,6 +221,16 @@ export default function SignatoriesPanel() {
                       <td className="text-[12.5px]">{term.position}</td>
                       <td className="text-right">
                         <div className="inline-flex items-center gap-1.5">
+                          {term.status !== 'active' ? (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              onClick={() => activate(term)}
+                              loading={busy === `activate-${term.id}`}
+                            >
+                              <Check size={13} /> Activate
+                            </Button>
+                          ) : null}
                           <Button size="sm" variant="secondary" onClick={() => startEdit(term)}>
                             Edit
                           </Button>

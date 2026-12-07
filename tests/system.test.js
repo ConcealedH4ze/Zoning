@@ -1151,24 +1151,26 @@ test('Every saved record gets a QR at creation and the image never changes', asy
   assert.equal(lc.body.record.qr_generation_mode, undefined)
   assert.equal(lc.body.record.status, 'draft')
 
-  // A brand-new draft already has a QR identity.
+  // A brand-new draft already has a QR identity and encodes its form summary as draft.
   const qr = await za.get(`/api/lc/${lc.body.record.id}/qr`)
   assert.equal(qr.status, 200, qr.text)
   assert.equal(qr.body.draft, true)
   assert.ok(qr.body.dataUrl.startsWith('data:image/png;base64,'))
   assert.match(qr.body.token, /^[A-Za-z0-9_-]{8,64}$/)
-  assert.equal(qr.body.content, `${baseUrl}/v/${qr.body.token}`)
-  assert.ok(!qr.body.content.includes('LC-QRAUTO-0001'), 'A draft QR must not embed draft details.')
+  assert.equal(qr.body.url, `${baseUrl}/v/${qr.body.token}`)
+  assert.ok(qr.body.content.includes('LOCATIONAL CLEARANCE (DRAFT)'))
+  assert.ok(qr.body.content.includes('Decision No.: LC-QRAUTO-0001'))
 
-  // Editing the document number does not change the QR image or URL.
+  // Editing the document number keeps the token/URL stable and updates the embedded form copy.
   const changed = await za.patch(`/api/lc/${lc.body.record.id}/merge`, {
     version: lc.body.record.version,
     changes: { doc_no: { from: 'LC-QRAUTO-0001', to: 'LC-QRAUTO-0001-A' } },
   })
   assert.equal(changed.status, 200, changed.text)
   const after = await za.get(`/api/lc/${lc.body.record.id}/qr`)
-  assert.equal(after.body.content, qr.body.content)
-  assert.equal(after.body.dataUrl, qr.body.dataUrl)
+  assert.equal(after.body.token, qr.body.token)
+  assert.equal(after.body.url, qr.body.url)
+  assert.ok(after.body.content.includes('Decision No.: LC-QRAUTO-0001-A'))
 
   // The detail payload and QR route are available to every record role.
   const detail = await za.get(`/api/lc/${lc.body.record.id}`)
@@ -1188,13 +1190,15 @@ test('Every saved record gets a QR at creation and the image never changes', asy
   assert.equal(op.status, 201, op.text)
   const opQr = await encoder.get(`/api/op/${op.body.record.id}/qr`)
   assert.equal(opQr.status, 200, opQr.text)
-  assert.equal(opQr.body.content, `${baseUrl}/v/${opQr.body.token}`)
+  assert.equal(opQr.body.url, `${baseUrl}/v/${opQr.body.token}`)
+  assert.ok(opQr.body.content.includes('Certificate No.: OP-QRAUTO-0001'))
 
   const zc = await encoder.post('/api/zc', { doc_no: 'ZC-QRAUTO-0001', registered_owner: 'Auto ZC Owner' })
   assert.equal(zc.status, 201, zc.text)
   const zcQr = await encoder.get(`/api/zc/${zc.body.record.id}/qr`)
   assert.equal(zcQr.status, 200, zcQr.text)
-  assert.equal(zcQr.body.content, `${baseUrl}/v/${zcQr.body.token}`)
+  assert.equal(zcQr.body.url, `${baseUrl}/v/${zcQr.body.token}`)
+  assert.ok(zcQr.body.content.includes('Certificate No.: ZC-QRAUTO-0001'))
 
   // Admin still has no record access at all.
   const adminQr = await admin.get(`/api/lc/${lc.body.record.id}/qr`)
@@ -1219,11 +1223,12 @@ test('A draft has an automatic QR but verifies as Not valid yet', async () => {
     assert.equal(verification.body[field], undefined, `Draft verification must not expose ${field}.`)
   }
 
-  // Every record role can see the draft QR; it stays a locator only.
+  // Every record role can see the draft QR; its embedded copy is clearly marked DRAFT.
   const qr = await encoder.get(`/api/lc/${record.id}/qr`)
   assert.equal(qr.status, 200, qr.text)
   assert.equal(qr.body.draft, true)
-  assert.ok(!qr.body.content.includes('LC-DRAFTVERIFY-0001'))
+  assert.ok(qr.body.content.includes('LOCATIONAL CLEARANCE (DRAFT)'))
+  assert.ok(qr.body.content.includes('Decision No.: LC-DRAFTVERIFY-0001'))
 })
 
 test('An LC completes without a decision and verification waits for ZA', async () => {
@@ -1250,7 +1255,8 @@ test('An LC completes without a decision and verification waits for ZA', async (
   assert.match(decided.body.record.decision_at, /^\d{4}-\d{2}-\d{2}T/)
 
   const zaQr = await za.get(`/api/lc/${completed.id}/qr`)
-  assert.equal(zaQr.body.content, `${baseUrl}/v/${zaQr.body.token}`)
+  assert.equal(zaQr.body.url, `${baseUrl}/v/${zaQr.body.token}`)
+  assert.ok(zaQr.body.content.includes('Decision: Granted'))
   const encoderQr = await encoder.get(`/api/lc/${completed.id}/qr`)
   assert.equal(encoderQr.status, 200, encoderQr.text)
   assert.ok(!encoderQr.body.content.includes('Decision:'), 'A non-ZA QR must not expose the decision.')

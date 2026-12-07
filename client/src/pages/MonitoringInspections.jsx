@@ -364,7 +364,7 @@ export default function MonitoringInspections() {
           <CardSkeleton rows={7} />
         ) : (
           <>
-            <div className={`overflow-x-auto transition-opacity ${loading ? 'opacity-55' : ''}`} aria-busy={loading}>
+            <div className={`overflow-x-auto [container-type:inline-size] transition-opacity ${loading ? 'opacity-55' : ''}`} aria-busy={loading}>
               <table className="table">
                 <thead>
                   <tr>
@@ -382,15 +382,17 @@ export default function MonitoringInspections() {
                 <tbody>
                   {groups.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="px-6 py-14 text-center">
-                        <p className="text-[15px] font-semibold">
-                          {activeFilters ? 'No records match these filters' : 'No approved records yet'}
-                        </p>
-                        <p className="mt-1 text-[13.5px] text-[var(--ink-3)]">
-                          {activeFilters
-                            ? 'Adjust the search or filters to see approved client records.'
-                            : 'Approved Locational Clearances, Occupancy Permits and Zoning Certificates appear here automatically.'}
-                        </p>
+                      <td colSpan={9} className="!p-0">
+                        <div className="sticky left-0 w-[100cqw] px-6 py-14 text-center">
+                          <p className="text-[15px] font-semibold">
+                            {activeFilters ? 'No records match these filters' : 'No approved records yet'}
+                          </p>
+                          <p className="mt-1 text-[13.5px] text-[var(--ink-3)]">
+                            {activeFilters
+                              ? 'Adjust the search or filters to see approved client records.'
+                              : 'Approved Locational Clearances, Occupancy Permits and Zoning Certificates appear here automatically.'}
+                          </p>
+                        </div>
                       </td>
                     </tr>
                   ) : (
