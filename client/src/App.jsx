@@ -68,10 +68,10 @@ function RecordOnly({ children }) {
 }
 
 /** The full LC/OP/ZC workspace: Monitoring is sent to its own registry. */
-function RecordWorkspaceOnly() {
+function RecordWorkspaceOnly({ children }) {
   const { user } = useAuth()
   if (!user?.permissions?.canViewRegistries) return <Navigate to="/registry" replace />
-  return <Outlet />
+  return children || <Outlet />
 }
 
 function RegistryOnly({ children }) {
