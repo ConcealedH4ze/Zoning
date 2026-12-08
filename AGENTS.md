@@ -1,8 +1,8 @@
 # Project instructions
 
-OCPDC Zoning — an offline-first zoning records system for the City of Laoag:
+OCPDC Zoning — a zoning records system for the City of Laoag:
 Node 24 + Express + `node:sqlite` on the server, React + Vite in `client/`.
-The office runs it on a LAN PC; there is no cloud dependency.
+Deployed on the LGU Laoag server; there is no cloud dependency.
 
 ## Commands
 

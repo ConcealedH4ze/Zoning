@@ -1,12 +1,11 @@
 /**
  * QR code generation and verification tokens.
  *
- * Each QR image encodes a readable plain-text copy of the form associated with
- * the record (matching the city's LC & ZC Monitoring workbook workflow) so any
- * phone camera or QR scanner can read or copy the certificate details offline
- * without needing LAN/server access. Opaque tokens are still maintained in
- * `qr_tokens` for the office verification page (`/v/<token>`), revocation and
- * scan tracking.
+ * Each QR image encodes an opaque `/v/<token>` verification link that opens
+ * the verification page showing the record connected to it. Because the link
+ * points at the token rather than the editable fields, renumbering or editing
+ * a record never changes the printed code, and the ZA can withdraw or replace
+ * a code at any time.
  */
 import crypto from 'node:crypto'
 import QRCode from 'qrcode'
@@ -92,139 +91,22 @@ export function publicUrl(token, baseUrl) {
   return verificationUrl(token, baseUrl)
 }
 
-const MODULE_HEADERS = {
-  lc: 'LOCATIONAL CLEARANCE',
-  op: 'OCCUPANCY PERMIT',
-  zc: 'ZONING CERTIFICATE',
-  monitoring: 'ZONING MONITORING',
-}
-
-function cleanText(value, maxLen = 200) {
-  if (value === null || value === undefined) return ''
-  const text = String(value).replace(/\s+/g, ' ').trim()
-  if (!text) return ''
-  return text.length > maxLen ? `${text.slice(0, maxLen - 1)}…` : text
-}
-
-function formatArea(value) {
-  if (value === null || value === undefined || value === '') return ''
-  const num = Number(value)
-  if (Number.isFinite(num)) {
-    return `${num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} sq. m.`
-  }
-  const text = cleanText(value, 60)
-  return text ? `${text} sq. m.` : ''
-}
-
-function formatMoney(value) {
-  if (value === null || value === undefined || value === '') return ''
-  const num = Number(value)
-  if (Number.isFinite(num)) {
-    return `₱${num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-  }
-  return cleanText(value, 60)
-}
-
-function formatDateText(value) {
-  const text = cleanText(value, 40)
-  return /^\d{4}-\d{2}-\d{2}/.test(text) ? text.slice(0, 10) : text
-}
-
-/**
- * Plain-text copy of the form associated with a record, modeled on the
- * LC & ZC Monitoring workbook's QR codes so any phone can read/copy it offline.
- * Internal ZA-only remarks/comments are always omitted; LC decision is included
- * for ZA and printed certificates.
- */
-export function qrFormText(module, record, { user = null, includeDecision = false } = {}) {
-  const headerBase = MODULE_HEADERS[module] || String(module || 'RECORD').toUpperCase()
-  const isDraft = record?.status === 'draft'
-  const header = isDraft ? `${headerBase} (DRAFT)` : headerBase
-  const isZa = user?.role === 'za'
-  const showDecision = isZa || includeDecision
-
-  const lines = [header]
-  const push = (label, value) => {
-    const text = cleanText(value)
-    if (text) lines.push(`${label}: ${text}`)
-  }
-
-  if (module === 'lc') {
-    push('Decision No.', record?.doc_no)
-    push('Date', formatDateText(record?.doc_date))
-    push('Owner', record?.owner_name)
-    push('Location', record?.location)
-    push('Classification', record?.classification)
-    push('Total Land Area', formatArea(record?.total_land_area))
-    push('Lot No.', record?.lot_no)
-    push('OCT/TCT/TD No.', record?.oct_tct_td_no)
-    push('Bldg. Coverage', formatArea(record?.bldg_coverage))
-    push('Type of Project', record?.project_type)
-    if (showDecision) push('Decision', record?.decision)
-    push('Special Conditions', record?.special_conditions)
-    push('OR No.', record?.or_no)
-    push('OR Date', formatDateText(record?.or_date))
-    push('Amount Paid', formatMoney(record?.amount_paid))
-  } else if (module === 'op') {
-    push('Certificate No.', record?.doc_no)
-    push('Date Issued', formatDateText(record?.date_issued))
-    push('Owner', record?.owner_name)
-    push('LC No.', record?.lc_no)
-    push('LC Approval Date', formatDateText(record?.lc_approval_date))
-    push('Type of Project', record?.project_type)
-    push('Special Conditions', record?.special_conditions)
-    push('OR No.', record?.or_no)
-    push('OR Date', formatDateText(record?.or_date))
-    push('Amount Paid', formatMoney(record?.amount_paid))
-  } else if (module === 'zc') {
-    push('Certificate No.', record?.doc_no)
-    push('Date Issued', formatDateText(record?.date_issued))
-    push('Registered Owner', record?.registered_owner)
-    push('Lot No.', record?.lot_no)
-    push('OCT/TCT/TD No.', record?.oct_tct_td_no)
-    push('Total Area', formatArea(record?.total_area))
-    push('Location', record?.location)
-    push('Tax Dec. Classification', record?.tax_dec_classification)
-    push('Zoning Classification', record?.zoning_classification)
-    push('Area per Classification', formatArea(record?.area_per_classification))
-    push('OR No.', record?.or_no)
-    push('OR Date', formatDateText(record?.or_date))
-    push('Amount Paid', formatMoney(record?.amount_paid))
-  } else if (module === 'monitoring') {
-    push('Business Name', record?.business_name)
-    push('Business Owner', record?.business_owner)
-    push('Location', record?.location)
-    push('Lot No.', record?.lot_no)
-    push('Inspection Date', formatDateText(record?.inspection_date))
-    push('Decision', record?.decision)
-  }
-
-  return lines.join('\n')
-}
-
-export async function qrFor(module, record, { baseUrl = '', user = null, includeDecision = false } = {}) {
+export async function qrFor(module, record, { baseUrl = '' } = {}) {
   const tokenRow = ensureActiveToken(module, record.id)
   const url = verificationUrl(tokenRow.token, baseUrl)
   const draft = record.status === 'draft'
-  const content = qrFormText(module, record, { user, includeDecision })
   return {
     token: tokenRow.token,
     url,
-    content,
-    dataUrl: await QRCode.toDataURL(content, QR_OPTIONS),
+    dataUrl: await QRCode.toDataURL(url, QR_OPTIONS),
     draft,
     status: tokenRow.status,
   }
 }
 
-export async function qrBufferForRecord(module, record, { user = null, includeDecision = false, ...options } = {}) {
-  const content = qrFormText(module, record, { user, includeDecision })
-  return QRCode.toBuffer(content, { ...QR_OPTIONS, ...options, type: 'png' })
-}
-
-export async function qrBuffer(token, options = {}) {
+export async function qrBuffer(token, { baseUrl = '', ...options } = {}) {
   const value = typeof token === 'string' ? token : token?.token
-  return QRCode.toBuffer(verificationUrl(value), { ...QR_OPTIONS, ...options, type: 'png' })
+  return QRCode.toBuffer(verificationUrl(value, baseUrl), { ...QR_OPTIONS, ...options, type: 'png' })
 }
 
 export function revokeToken(token, { user, reason }) {

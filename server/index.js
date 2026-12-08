@@ -4,7 +4,6 @@ import path from 'node:path'
 import express from 'express'
 import cookieParser from 'cookie-parser'
 import { config, formatOrigin, isPrivateAddress, lanAddress, qrBaseUrl } from './config.js'
-import { startMdnsResponder } from './mdns.js'
 import { db } from './db.js'
 import { cleanupSessions, requireAuth } from './auth.js'
 import { closeAllLiveClients, liveEventsHandler, liveEventsMiddleware } from './events.js'
@@ -245,8 +244,11 @@ function preflight() {
   } else {
     try {
       const host = new URL(config.baseUrl).hostname.toLowerCase()
-      const known = ['localhost', '127.0.0.1', ...lanAddresses(), ...(config.mdnsHost ? [config.mdnsHost] : [])]
-      if (!known.includes(host)) problems.push(`BASE_URL host ${host} is not an address of this computer (${known.join(', ')}).`)
+      const isIp = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)
+      const known = ['localhost', '127.0.0.1', ...lanAddresses()]
+      if (isIp && !known.includes(host)) {
+        problems.push(`BASE_URL host ${host} is not an address of this computer (${known.join(', ')}).`)
+      }
     } catch {
       problems.push('BASE_URL is not a valid URL.')
     }
@@ -272,17 +274,10 @@ function preflight() {
   return problems
 }
 
-const hostIsLocalOnly = config.host === '127.0.0.1' || config.host === 'localhost' || config.host === '::1'
-let mdns = null
-
 const server = app.listen(config.port, config.host, () => {
-  if (config.mdnsHost && !hostIsLocalOnly) {
-    mdns = startMdnsResponder(config.mdnsHost)
-  }
   const addresses = lanAddresses()
   console.log(`\nOCPDC Zoning — City of Laoag`)
   console.log(`  Local:   ${formatOrigin('http', 'localhost', config.port)}`)
-  if (mdns) console.log(`  Office:  ${formatOrigin('http', mdns.hostname, config.port)} (mDNS)`)
   for (const address of addresses) console.log(`  Network: ${formatOrigin('http', address, config.port)}`)
   console.log(`  QR links: ${qrBaseUrl()}${config.baseUrl ? ' (BASE_URL)' : ' (auto-detected; set BASE_URL to change it)'}`)
   console.log(`  Database: ${config.dbPath}`)
@@ -298,13 +293,9 @@ const server = app.listen(config.port, config.host, () => {
 })
 
 const shutdown = () => {
-  mdns?.stop()
   closeAllLiveClients()
   server.close(() => process.exit(0))
   setTimeout(() => process.exit(0), 3000).unref()
 }
 process.on('SIGINT', shutdown)
 process.on('SIGTERM', shutdown)
-// Started by scripts/serve.js: when the supervisor stops or is killed, the IPC
-// channel closes and the server shuts down instead of being left orphaned.
-if (process.send) process.on('disconnect', shutdown)

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../lib/api.js'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { useToast } from '../lib/toast.jsx'
 import { PageHeader, SectionCard, SkeletonBlock } from '../components/ui.jsx'
 import { MODULES } from '../modules.js'
@@ -15,23 +16,27 @@ export default function PropertyTimeline() {
   const [error, setError] = useState('')
   const [lot, setLot] = useState(lotNo)
   const [barangay, setBarangay] = useState(barangayId)
+  const [activeQuery, setActiveQuery] = useState({ barangay: barangayId, lot: lotNo })
 
-  const load = (nextBarangay, nextLot) => {
+  const load = (nextBarangay, nextLot, { silent = false } = {}) => {
     const query = new URLSearchParams()
     if (nextBarangay) query.set('barangay_id', nextBarangay)
     if (nextLot) query.set('lot_no', nextLot)
     setError('')
-    setData(null)
+    if (!silent) setData(null)
     api
       .get(`/timeline?${query.toString()}`)
       .then(setData)
       .catch((requestError) => {
         setError(requestError.message)
-        toast(requestError.message, 'error')
+        if (!silent) toast(requestError.message, 'error')
       })
   }
 
   useEffect(() => {
+    setBarangay(barangayId)
+    setLot(lotNo)
+    setActiveQuery({ barangay: barangayId, lot: lotNo })
     if (!barangayId && !lotNo) {
       setData({ records: [], events: [] })
       return
@@ -39,6 +44,15 @@ export default function PropertyTimeline() {
     load(barangayId, lotNo)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [barangayId, lotNo])
+
+  useLiveRefresh(
+    ['records'],
+    () => {
+      if (!activeQuery.barangay && !activeQuery.lot) return
+      load(activeQuery.barangay, activeQuery.lot, { silent: true })
+    },
+    { enabled: Boolean(activeQuery.barangay || activeQuery.lot) },
+  )
 
   return (
     <div className="page-in">
@@ -56,6 +70,7 @@ export default function PropertyTimeline() {
           if (barangay) query.set('barangay_id', barangay)
           if (lot.trim()) query.set('lot_no', lot.trim())
           window.history.replaceState(null, '', `/timeline?${query.toString()}`)
+          setActiveQuery({ barangay, lot: lot.trim() })
           load(barangay, lot.trim())
         }}
       >

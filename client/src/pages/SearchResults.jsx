@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { QrCode, Search } from 'lucide-react'
 import { api } from '../lib/api.js'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { useToast } from '../lib/toast.jsx'
 import { Alert, PageHeader, SectionCard, SkeletonBlock } from '../components/ui.jsx'
 import { formatDate } from '../lib/format.js'
@@ -16,6 +17,8 @@ export default function SearchResults() {
   const [error, setError] = useState('')
   const [scan, setScan] = useState('')
   const [scanBusy, setScanBusy] = useState(false)
+  const [reloadKey, setReloadKey] = useState(0)
+  useLiveRefresh(['records'], () => setReloadKey((key) => key + 1), { enabled: Boolean(initial.trim()) })
 
   useEffect(() => {
     setQuery(initial)
@@ -32,7 +35,7 @@ export default function SearchResults() {
     return () => {
       alive = false
     }
-  }, [initial])
+  }, [initial, reloadKey])
 
   const submit = (event) => {
     event.preventDefault()

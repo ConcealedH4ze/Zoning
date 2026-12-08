@@ -98,13 +98,17 @@ test.beforeAll(async () => {
     },
   })
   expect(decided.ok(), await decided.text()).toBeTruthy()
-  await za.dispose()
+  const decidedBody = await decided.json()
+  const approved = await za.post(`/api/lc/${recordId}/clearance-approval`, {
+    data: { version: decidedBody.record.version },
+  })
+  expect(approved.ok(), await approved.text()).toBeTruthy()
 
-  // Inspections are entered by the Encoder, who picks the Monitoring inspector.
-  const inspectors = await (await encoder.get('/api/monitoring/inspectors')).json()
+  // Inspections are entered by the Zoning Administrator, who picks the Monitoring inspector.
+  const inspectors = await (await za.get('/api/monitoring/inspectors')).json()
   const inspector = inspectors.inspectors.find((entry) => entry.name === 'Monitoring Inspector')
   expect(inspector, JSON.stringify(inspectors)).toBeTruthy()
-  const inspection = await encoder.post('/api/monitoring', {
+  const inspection = await za.post('/api/monitoring', {
     data: {
       business_name: 'E2E Hardware Store',
       inspection_date: '2026-01-10',
@@ -122,6 +126,7 @@ test.beforeAll(async () => {
   expect(inspection.status(), await inspection.text()).toBe(201)
   inspectionId = (await inspection.json()).record.id
 
+  await za.dispose()
   await encoder.dispose()
   await api.dispose()
 })
@@ -217,18 +222,19 @@ test('monitoring staff reads approved records and inspections without editing', 
   await page.waitForURL(/\/registry$/)
   await expect(page.getByText('Approved records', { exact: true })).toBeVisible()
 
-  // Inspections are entered by the Encoder; Monitoring reads them read-only.
+  // Inspections are entered by the ZA; Monitoring reads them read-only.
   await page.goto(`/monitoring/${inspectionId}`)
   await expect(page.getByText('E2E Hardware Store').first()).toBeVisible()
   await expect(page.getByRole('button', { name: /^(Edit|Continue draft|Edit submission)$/ })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Save follow-up' })).toHaveCount(0)
 
-  // The overdue follow-up is visible in the read-only list.
-  await page.goto('/monitoring?view=overdue')
-  await expect(page.getByRole('link', { name: 'E2E Hardware Store' })).toBeVisible()
+  // The approved LC with its linked inspection is visible in the read-only Inspections view.
+  await page.goto('/monitoring')
+  await expect(page.locator('table').getByText('E2E Owner').first()).toBeVisible()
+  await expect(page.locator('table').getByText('Non-compliant').first()).toBeVisible()
 
-  // Reports show the approved registry summary, without collections.
+  // Reports show the approved registry and collection summary in read-only mode.
   await page.goto('/reports')
   await expect(page.getByText('Reports', { exact: true }).first()).toBeVisible()
-  await expect(page.getByText(/collections/i)).toHaveCount(0)
+  await expect(page.getByText('Total collected this year')).toBeVisible()
 })

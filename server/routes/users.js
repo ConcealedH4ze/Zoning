@@ -2,6 +2,7 @@ import express from 'express'
 import { db } from '../db.js'
 import { recordAudit } from '../audit.js'
 import { destroyUserSessions, hashPassword, publicUser, requireAuth, requireRole } from '../auth.js'
+import { disconnectUserLiveClients } from '../events.js'
 import { passwordProblem } from '../passwords.js'
 import { passwordReused, rememberPassword } from '../passwordHistory.js'
 import { HttpError, nowIso, parseId, wrap } from '../util.js'
@@ -127,6 +128,7 @@ router.patch(
     values.push(nowIso(), id)
     db.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).run(...values)
     if (req.body?.role !== undefined && req.body.role !== target.role) {
+      disconnectUserLiveClients(id, { reason: 'role_changed' })
       recordAudit({
         entityType: 'user',
         entityId: id,

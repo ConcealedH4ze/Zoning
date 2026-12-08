@@ -155,6 +155,13 @@ export default function RecordList({ moduleKey }) {
     }
   }, [])
 
+  useLiveRefresh(['settings'], () => {
+    api
+      .get('/lookups')
+      .then((result) => setLookups(result))
+      .catch(() => {})
+  })
+
   useEffect(() => {
     if (moduleKey !== 'monitoring') return undefined
     let alive = true

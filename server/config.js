@@ -3,7 +3,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import dotenv from 'dotenv'
-import { normalizeMdnsHost } from './mdns.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 dotenv.config({ path: path.join(root, '.env') })
@@ -43,7 +42,6 @@ export const config = {
   backupMaxAgeHours: Math.max(1, Number(process.env.BACKUP_MAX_AGE_HOURS) || 36),
   backupMinFreeMb: Math.max(0, Number(process.env.BACKUP_MIN_FREE_MB) || 1024),
   baseUrl: normalizeBaseUrl(process.env.BASE_URL),
-  mdnsHost: normalizeMdnsHost(process.env.MDNS_HOST ?? 'ocpdczoning.local'),
   port: Number(process.env.PORT) || 8080,
   host: process.env.HOST || '0.0.0.0',
   sessionIdleMinutes: Math.max(5, Number(process.env.SESSION_IDLE_MINUTES) || 30),
@@ -71,19 +69,23 @@ export const config = {
 
 fs.mkdirSync(config.importDir, { recursive: true })
 
-/** Best private IPv4 address of this computer, preferring the usual LAN ranges. */
+const VIRTUAL_IFACE = /vethernet|wsl|docker|virtualbox|vmware|hyper-v|vbox|tailscale|wireguard|tun|tap|bluetooth|loopback/i
+
+/** Best private IPv4 address of this computer, preferring real Wi-Fi/Ethernet LAN adapters. */
 export function lanAddress() {
   const found = []
-  for (const entries of Object.values(os.networkInterfaces())) {
+  for (const [name, entries] of Object.entries(os.networkInterfaces())) {
+    const virtual = VIRTUAL_IFACE.test(name)
     for (const entry of entries || []) {
       if (entry.family !== 'IPv4' || entry.internal) continue
       if (entry.address.startsWith('169.254.')) continue // link-local, never routable here
-      found.push(entry.address)
+      found.push({ ip: entry.address, virtual })
     }
   }
-  const rank = (ip) => (ip.startsWith('192.168.') ? 0 : ip.startsWith('10.') ? 1 : ip.startsWith('172.') ? 2 : 3)
+  const rank = ({ ip, virtual }) =>
+    (virtual ? 10 : 0) + (ip.startsWith('192.168.') ? 0 : ip.startsWith('10.') ? 1 : ip.startsWith('172.') ? 2 : 3)
   found.sort((a, b) => rank(a) - rank(b))
-  return found[0] || ''
+  return found[0]?.ip || ''
 }
 
 export function formatOrigin(protocol, host, port) {
@@ -100,18 +102,13 @@ export function isLoopbackHost(host = '') {
 
 /**
  * The address a phone must use to reach this server, and therefore what a QR
- * code contains. `BASE_URL` wins; otherwise the configured `.local` mDNS name
- * (when serving on the LAN), a request that already arrived on a real address,
- * or this computer's LAN address — `localhost` inside a scanned code only ever
- * points the phone at itself.
+ * code contains. `BASE_URL` wins; otherwise a request that already arrived on
+ * a real address, or this computer's LAN address — `localhost` inside a
+ * scanned code only ever points the phone at itself.
  */
 export function qrBaseUrl(req = null) {
   if (config.baseUrl) return config.baseUrl
   const protocol = req?.protocol === 'https' ? 'https' : 'http'
-  const hostIsLocalOnly = config.host === '127.0.0.1' || config.host === 'localhost' || config.host === '::1'
-  if (config.mdnsHost && !hostIsLocalOnly) {
-    return formatOrigin(protocol, config.mdnsHost, config.port)
-  }
   if (req) {
     const host = req.get?.('host') || ''
     if (host && !isLoopbackHost(host)) return `${protocol}://${host}`

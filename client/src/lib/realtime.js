@@ -10,6 +10,11 @@ import { useEffect, useRef, useState } from 'react'
 
 let source = null
 let status = 'disconnected'
+let shouldConnect = false
+let hasConnectedOnce = false
+let retryTimer = null
+let retryAttempt = 0
+let onlineListenerAttached = false
 const statusListeners = new Set()
 const eventListeners = new Set()
 
@@ -29,16 +34,57 @@ function dispatch(event) {
   }
 }
 
-export function connectRealtime() {
+function clearRetry() {
+  if (retryTimer) {
+    clearTimeout(retryTimer)
+    retryTimer = null
+  }
+}
+
+function scheduleReconnect() {
+  if (!shouldConnect || retryTimer) return
+  const delay = Math.min(30_000, 2000 * 2 ** Math.min(retryAttempt, 4))
+  retryAttempt += 1
+  setStatus('reconnecting')
+  retryTimer = setTimeout(() => {
+    retryTimer = null
+    if (shouldConnect && !source) openStream()
+  }, delay)
+}
+
+function onBrowserOnline() {
+  if (!shouldConnect) return
+  retryAttempt = 0
+  clearRetry()
+  if (!source) openStream()
+}
+
+function openStream() {
   if (source || typeof EventSource === 'undefined') return
+  clearRetry()
   setStatus('reconnecting')
   const es = new EventSource('/api/events')
   source = es
 
-  es.addEventListener('ready', () => {
+  es.addEventListener('ready', (msg) => {
+    if (source !== es) return
+    retryAttempt = 0
+    const wasConnected = hasConnectedOnce
+    hasConnectedOnce = true
     setStatus('connected')
+    if (wasConnected) {
+      let at = new Date().toISOString()
+      try {
+        at = JSON.parse(msg.data)?.at || at
+      } catch {
+        /* use local timestamp */
+      }
+      dispatch({ topic: '*', module: null, recordId: null, action: 'reconnect', at })
+    }
   })
   es.onopen = () => {
+    if (source !== es) return
+    retryAttempt = 0
     setStatus('connected')
   }
   es.addEventListener('update', (msg) => {
@@ -48,20 +94,64 @@ export function connectRealtime() {
       /* ignore malformed frame */
     }
   })
+  es.addEventListener('session', (msg) => {
+    let detail = { reason: 'session' }
+    try {
+      detail = JSON.parse(msg.data) || detail
+    } catch {
+      /* keep default */
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('zoning:session-changed', { detail }))
+    }
+  })
   es.onerror = () => {
     if (source !== es) return
-    setStatus(es.readyState === EventSource.CLOSED ? 'disconnected' : 'reconnecting')
+    if (es.readyState === EventSource.CLOSED) {
+      try {
+        es.close()
+      } catch {
+        /* already closed */
+      }
+      source = null
+      if (shouldConnect) {
+        scheduleReconnect()
+      } else {
+        setStatus('disconnected')
+      }
+    } else {
+      setStatus('reconnecting')
+    }
   }
 }
 
-export function disconnectRealtime() {
-  if (!source) return
-  try {
-    source.close()
-  } catch {
-    /* already closed */
+export function connectRealtime() {
+  if (typeof EventSource === 'undefined') return
+  shouldConnect = true
+  if (!onlineListenerAttached && typeof window !== 'undefined') {
+    window.addEventListener('online', onBrowserOnline)
+    onlineListenerAttached = true
   }
-  source = null
+  if (!source) openStream()
+}
+
+export function disconnectRealtime() {
+  shouldConnect = false
+  hasConnectedOnce = false
+  retryAttempt = 0
+  clearRetry()
+  if (onlineListenerAttached && typeof window !== 'undefined') {
+    window.removeEventListener('online', onBrowserOnline)
+    onlineListenerAttached = false
+  }
+  if (source) {
+    try {
+      source.close()
+    } catch {
+      /* already closed */
+    }
+    source = null
+  }
   setStatus('disconnected')
 }
 
@@ -105,9 +195,11 @@ export function useLiveRefresh(topics, onUpdate, { debounceMs = 400, module = nu
     }
 
     const onEvent = (ev) => {
-      if (!allowed.has(ev.topic)) return
-      if (module && ev.module && ev.module !== module) return
-      if (recordId != null && ev.recordId != null && Number(ev.recordId) !== Number(recordId)) return
+      if (ev.topic !== '*' && !allowed.has(ev.topic)) return
+      if (ev.topic !== '*') {
+        if (module && ev.module && ev.module !== module) return
+        if (recordId != null && ev.recordId != null && Number(ev.recordId) !== Number(recordId)) return
+      }
       trigger(ev)
     }
 

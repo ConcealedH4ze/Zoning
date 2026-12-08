@@ -65,6 +65,13 @@ export default function Registry() {
     }
   }, [])
 
+  useLiveRefresh(['settings'], () => {
+    api
+      .get('/lookups')
+      .then((result) => setLookups({ barangays: result.barangays || [], classifications: result.classifications || [] }))
+      .catch(() => {})
+  })
+
   const query = useMemo(() => {
     const params = new URLSearchParams()
     for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value)

@@ -342,9 +342,6 @@ test('A QR token verifies publicly, then reports revocation and replacement', as
   const qr = await encoder.get(`/api/lc/${record.id}/qr`)
   assert.equal(qr.status, 200, qr.text)
   assert.equal(qr.body.url, `${baseUrl}/v/${qr.body.token}`)
-  assert.ok(qr.body.content.includes('LOCATIONAL CLEARANCE'))
-  assert.ok(qr.body.content.includes(`Decision No.: ${record.doc_no}`))
-  assert.ok(!qr.body.content.includes('Decision:'), 'A non-ZA QR must not expose the decision.')
 
   const publicClient = new Client()
   const valid = await publicClient.get(`/api/verify/t/${qr.body.token}`)

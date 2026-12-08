@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { ArrowRight, Download, ShieldCheck } from 'lucide-react'
 import { api, downloadFile } from '../lib/api.js'
 import { formatDate, formatMoney } from '../lib/format.js'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { useToast } from '../lib/toast.jsx'
 import { Alert, Button, CardSkeleton, PageHeader, SectionCard } from '../components/ui.jsx'
 
@@ -85,6 +86,8 @@ export default function MonitoringReports() {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
+  const [reloadKey, setReloadKey] = useState(0)
+  useLiveRefresh(['records', 'settings'], () => setReloadKey((key) => key + 1))
 
   useEffect(() => {
     let alive = true
@@ -100,7 +103,7 @@ export default function MonitoringReports() {
     return () => {
       alive = false
     }
-  }, [year])
+  }, [year, reloadKey])
 
   const summary = data?.summary || null
   const collections = summary?.collections || null

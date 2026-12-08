@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Check, Plus, Trash2, Upload } from 'lucide-react'
 import { api } from '../lib/api.js'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { useToast } from '../lib/toast.jsx'
 import { Alert, Button, Field, Input, SectionCard, Select, SkeletonBlock, Textarea } from './ui.jsx'
 import { ConfirmDialog, Modal } from './Modal.jsx'
@@ -45,6 +46,10 @@ export default function SignatoriesPanel() {
   useEffect(() => {
     load()
   }, [])
+
+  useLiveRefresh(['settings'], () => {
+    load()
+  })
 
   const startAdd = (officeKey) => {
     setEditing(null)

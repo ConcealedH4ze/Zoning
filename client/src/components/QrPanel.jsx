@@ -27,18 +27,18 @@ export default function QrPanel({
   }
 
   const copy = async () => {
-    if (!qr?.content) return
+    if (!qr?.url) return
     try {
-      await navigator.clipboard.writeText(qr.content)
-      toast('QR content copied to the clipboard.', 'info')
+      await navigator.clipboard.writeText(qr.url)
+      toast('Verification link copied to the clipboard.', 'info')
     } catch {
       const area = document.createElement('textarea')
-      area.value = qr.content
+      area.value = qr.url
       document.body.appendChild(area)
       area.select()
       try {
         document.execCommand('copy')
-        toast('QR content copied to the clipboard.', 'info')
+        toast('Verification link copied to the clipboard.', 'info')
       } catch {
         toast('Copying is blocked by this browser.', 'error')
       }
@@ -90,7 +90,7 @@ export default function QrPanel({
       description={
         draft
           ? 'Draft locator. This code does not make the record valid.'
-          : 'Scan to read or copy the form details offline.'
+          : 'Scan to verify this document on the verification page.'
       }
       actions={statusBadge}
     >
@@ -111,7 +111,7 @@ export default function QrPanel({
         <button type="button" className="btn btn-secondary btn-sm" onClick={download} disabled={!qr?.dataUrl}>
           <Download size={13} /> PNG
         </button>
-        <button type="button" className="btn btn-secondary btn-sm" onClick={copy} disabled={!qr?.content}>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={copy} disabled={!qr?.url}>
           <Copy size={13} /> Copy
         </button>
         {canPrintLabel ? (

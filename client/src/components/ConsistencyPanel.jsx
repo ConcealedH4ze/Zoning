@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { api } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { useToast } from '../lib/toast.jsx'
-import { SectionCard } from './ui.jsx'
+import { Button, SectionCard } from './ui.jsx'
 
 export default function ConsistencyPanel({ moduleKey, recordId }) {
   const { user } = useAuth()
@@ -24,6 +25,8 @@ export default function ConsistencyPanel({ moduleKey, recordId }) {
     load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [moduleKey, recordId, isZa])
+
+  useLiveRefresh(['records', 'za'], load, { enabled: isZa })
 
   if (!isZa || items.length === 0) return null
 
@@ -51,9 +54,9 @@ export default function ConsistencyPanel({ moduleKey, recordId }) {
           <li key={`${item.kind}-${index}`} className="flex flex-wrap items-start justify-between gap-2 text-[13px]">
             <span className="text-[var(--ink-2)]">{item.message}</span>
             {item.action === 'refresh_op' ? (
-              <button type="button" className="btn btn-secondary btn-sm" onClick={refresh} loading={busy}>
+              <Button type="button" variant="secondary" size="sm" onClick={refresh} loading={busy}>
                 <RefreshCw size={13} /> Refresh from LC
-              </button>
+              </Button>
             ) : null}
           </li>
         ))}

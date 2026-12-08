@@ -1,5 +1,6 @@
 import express from 'express'
 import { requireAuth, requireRecordAccess } from '../auth.js'
+import { baseUrlFor } from '../config.js'
 import { getRecord } from '../modules.js'
 import { DOCUMENT_PAGES } from '../../shared/certificateOfficers.js'
 import { certificateDocumentIssues } from '../certificateDocuments.js'
@@ -113,13 +114,14 @@ router.post(
     const mode = hasDocument ? 'document' : 'full'
     let pdf
     let signatories = null
+    const baseUrl = baseUrlFor(req)
     if (hasDocument) {
       const overrides = req.body?.signatories && typeof req.body.signatories === 'object' ? req.body.signatories : {}
-      const rendered = await renderDocumentPdf(module, record, { printer, user: req.user, overrides })
+      const rendered = await renderDocumentPdf(module, record, { printer, user: req.user, overrides, baseUrl })
       pdf = rendered.pdf
       signatories = rendered.resolved.slots
     } else {
-      pdf = await renderPdfResolved(module, record, { layout, printer, user: req.user, mode })
+      pdf = await renderPdfResolved(module, record, { layout, printer, user: req.user, mode, baseUrl })
     }
     recordPrint(module, record.id, { user: req.user, printer, isReprint, reason, layout, mode, signatories })
     res.setHeader('Content-Type', 'application/pdf')
@@ -144,7 +146,12 @@ router.get(
       approving: req.query.approving,
       issuer: req.query.issuer,
     }
-    const { pdf } = await renderDocumentPdf(module, record, { printer, user: req.user, overrides })
+    const { pdf } = await renderDocumentPdf(module, record, {
+      printer,
+      user: req.user,
+      overrides,
+      baseUrl: baseUrlFor(req),
+    })
     res.setHeader('Content-Type', 'application/pdf')
     res.setHeader('Content-Disposition', `inline; filename="preview-${module}.pdf"`)
     res.send(pdf)

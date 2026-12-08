@@ -7,6 +7,7 @@ import { useToast } from '../lib/toast.jsx'
 import { MODULES } from '../modules.js'
 import { formatDate, todayISO } from '../lib/format.js'
 import { mergeRemoteFields, useRecordAutosave, useRecordLive } from '../lib/live.js'
+import { useLiveRefresh } from '../lib/realtime.js'
 import {
   FOLLOW_UP_STATUSES,
   FOLLOW_UP_STATUS_LABELS,
@@ -195,6 +196,13 @@ export default function MonitoringForm({ embedded = false, onClose }) {
       alive = false
     }
   }, [])
+
+  useLiveRefresh(['settings'], () => {
+    api
+      .get('/lookups')
+      .then((result) => setBarangays(result.barangays || []))
+      .catch(() => {})
+  })
 
   useEffect(() => {
     let alive = true

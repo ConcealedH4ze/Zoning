@@ -187,6 +187,29 @@ test('SSE /api/events requires auth, streams record updates to record roles, and
     assert.ok(adminAudit, 'Expected admin to receive audit update event')
     const adminRecords = adminStream.events.find((e) => e.event === 'update' && e.data.topic === 'records')
     assert.equal(adminRecords, undefined, 'Admin must not receive records topic events')
+
+    // 5. Verification setting change emits settings + audit events to connected clients
+    const prevSettingsCount = encStream.events.filter((e) => e.event === 'update' && e.data.topic === 'settings').length
+    const verifyPatch = await request('/api/verification', {
+      method: 'PATCH',
+      cookie: adminCookie,
+      body: { public: false },
+    })
+    assert.equal(verifyPatch.status, 200)
+    const settingsEv = await encStream.waitFor(
+      () => encStream.events.filter((e) => e.event === 'update' && e.data.topic === 'settings').length > prevSettingsCount,
+    )
+    assert.ok(settingsEv, 'Expected encoder to receive settings event on /api/verification change')
+
+    // 6. Revoking a user's sessions sends a session event and disconnects their SSE stream
+    const revokeRes = await request(`/api/audit/sessions/${encUser.id}/revoke`, {
+      method: 'POST',
+      cookie: adminCookie,
+      body: {},
+    })
+    assert.equal(revokeRes.status, 200)
+    const sessionEv = await encStream.waitFor((e) => e.event === 'session' && e.data.reason === 'revoked')
+    assert.ok(sessionEv, 'Expected revoked user SSE stream to receive session/revoked event before closing')
   } finally {
     await adminStream.close()
     await encStream.close()

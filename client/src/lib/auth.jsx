@@ -37,8 +37,24 @@ export function AuthProvider({ children }) {
       setExpired(true)
       setUser(null)
     }
+    const onSessionChanged = () => {
+      api
+        .get('/auth/me')
+        .then((data) => {
+          setUser(data.user)
+          setBaseUrl(data.baseUrl || '')
+          if (data.sessionIdleMinutes) setSessionIdleMinutes(data.sessionIdleMinutes)
+        })
+        .catch(() => {
+          /* 401 triggers laoag:unauthorized via api.js */
+        })
+    }
     window.addEventListener('laoag:unauthorized', onUnauthorized)
-    return () => window.removeEventListener('laoag:unauthorized', onUnauthorized)
+    window.addEventListener('zoning:session-changed', onSessionChanged)
+    return () => {
+      window.removeEventListener('laoag:unauthorized', onUnauthorized)
+      window.removeEventListener('zoning:session-changed', onSessionChanged)
+    }
   }, [])
 
   useEffect(() => {

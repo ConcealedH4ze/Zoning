@@ -2,8 +2,9 @@ import archiver from 'archiver'
 import express from 'express'
 import { db } from '../db.js'
 import { requireAuth, requireRecordAccess, requireRole } from '../auth.js'
+import { baseUrlFor } from '../config.js'
 import { getRecord } from '../modules.js'
-import { activeToken, parseToken, qrBufferForRecord, replaceToken, revokeToken, tokenByValue, tokensFor } from '../qr.js'
+import { activeToken, parseToken, qrBuffer, replaceToken, revokeToken, tokenByValue, tokensFor } from '../qr.js'
 import { HttpError, parseId, wrap } from '../util.js'
 
 const router = express.Router()
@@ -27,7 +28,7 @@ router.get(
     if (!record) throw new HttpError(404, 'Record not found.')
     const token = activeToken(module, record.id)
     if (!token) throw new HttpError(404, 'This record has no active QR code.')
-    const png = await qrBufferForRecord(module, record, { user: req.user })
+    const png = await qrBuffer(token, { baseUrl: baseUrlFor(req) })
     res.set('Content-Type', 'image/png').set('Cache-Control', 'private, max-age=300').send(png)
   }),
 )
@@ -100,27 +101,6 @@ router.post(
         res.json({ module: match[1].toLowerCase(), recordId: Number(match[2]), legacy: true })
         return
       }
-      // Also accept a scanned plain-text form QR payload (e.g. "LOCATIONAL CLEARANCE\nDecision No.: 2026-001...")
-      const headerMatch = /^(LOCATIONAL CLEARANCE|OCCUPANCY PERMIT|ZONING CERTIFICATE|ZONING MONITORING)\b/i.exec(raw)
-      if (headerMatch) {
-        const map = {
-          'LOCATIONAL CLEARANCE': { mod: 'lc', table: 'locational_clearances', field: 'doc_no', re: /^Decision No\.:\s*(.+)$/im },
-          'OCCUPANCY PERMIT': { mod: 'op', table: 'occupancy_permits', field: 'doc_no', re: /^Certificate No\.:\s*(.+)$/im },
-          'ZONING CERTIFICATE': { mod: 'zc', table: 'zoning_certificates', field: 'doc_no', re: /^Certificate No\.:\s*(.+)$/im },
-          'ZONING MONITORING': { mod: 'monitoring', table: 'monitoring_records', field: 'business_name', re: /^Business Name:\s*(.+)$/im },
-        }
-        const entry = map[headerMatch[1].toUpperCase()]
-        const keyMatch = entry?.re.exec(raw)
-        if (entry && keyMatch) {
-          const found = db
-            .prepare(`SELECT id FROM ${entry.table} WHERE ${entry.field} = ? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1`)
-            .get(keyMatch[1].trim())
-          if (found) {
-            res.json({ module: entry.mod, recordId: Number(found.id) })
-            return
-          }
-        }
-      }
       throw new HttpError(404, 'That code is not one of ours.')
     }
     res.json({
@@ -162,11 +142,10 @@ router.get(
     archive.on('error', (error) => res.destroy(error))
     archive.pipe(res)
     const lines = []
+    const baseUrl = baseUrlFor(req)
     for (const row of rows) {
       lines.push(`${row.module.toUpperCase()}\t${row.doc_no || row.record_id}\t/v/${row.token}`)
-      const record = getRecord(row.module, row.record_id)
-      if (!record) continue
-      const buffer = await qrBufferForRecord(row.module, record, { user: req.user })
+      const buffer = await qrBuffer(row.token, { baseUrl })
       archive.append(buffer, {
         name: `${row.module.toUpperCase()}-${String(row.doc_no || row.record_id).replace(/[^A-Za-z0-9._-]+/g, '-')}.png`,
       })

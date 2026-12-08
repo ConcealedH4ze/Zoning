@@ -23,9 +23,9 @@ function canReceive(user, topic) {
   const p = user?.permissions || {}
   switch (topic) {
     case 'records':
+    case 'review':
       return Boolean(p.canViewRecords)
     case 'za':
-    case 'review':
       return user?.role === 'za'
     case 'users':
       return Boolean(p.canManageUsers)
@@ -76,6 +76,21 @@ export function liveEventsHandler(req, res) {
   })
 }
 
+export function disconnectUserLiveClients(userId, { reason = 'session' } = {}) {
+  const id = Number(userId)
+  if (!Number.isFinite(id)) return
+  for (const client of [...clients]) {
+    if (Number(client.user?.id) !== id) continue
+    try {
+      client.res.write(`event: session\ndata: ${JSON.stringify({ reason, at: new Date().toISOString() })}\n\n`)
+      client.res.end()
+    } catch {
+      /* already closed */
+    }
+    clients.delete(client)
+  }
+}
+
 export function closeAllLiveClients() {
   for (const client of clients) {
     try {
@@ -104,19 +119,35 @@ export function liveEventsMiddleware(req, res, next) {
     if (res.statusCode < 200 || res.statusCode >= 300) return
     const pathname = (req.originalUrl || req.url || '').split('?')[0]
 
-    // Ignore presence pings, auth login/logout, read-only previews/downloads.
+    // Ignore presence pings and read-only previews/downloads/scans.
     if (
       /\/heartbeat$/.test(pathname) ||
       /\/preview($|\/)/.test(pathname) ||
       /\/(download|export|pdf)$/.test(pathname) ||
-      pathname === '/api/auth/login' ||
-      pathname === '/api/auth/logout'
+      pathname === '/api/qr/scan'
     ) {
       return
     }
 
     const by = req.user?.id ?? null
     const action = req.method.toLowerCase()
+
+    // Session & account lifecycle changes keep the Audit Log & active sessions live.
+    if (
+      pathname === '/api/auth/login' ||
+      pathname === '/api/auth/logout' ||
+      pathname === '/api/auth/logout-all' ||
+      pathname === '/api/auth/change-password'
+    ) {
+      emitLiveEvent({ topic: 'audit', action, by })
+      return
+    }
+
+    if (pathname.startsWith('/api/audit/sessions/')) {
+      emitLiveEvent({ topic: 'audit', action, by })
+      emitLiveEvent({ topic: 'users', action, by })
+      return
+    }
 
     // Record modules: /api/{lc|op|zc|monitoring}[/:id[/...]]
     const recMatch = pathname.match(/^\/api\/(lc|op|zc|monitoring)(?:\/(\d+))?(?:\/|$)/)
@@ -151,8 +182,18 @@ export function liveEventsMiddleware(req, res, next) {
       return
     }
 
+    const qrMatch = pathname.match(/^\/api\/qr\/(lc|op|zc|monitoring)\/(\d+)(?:\/|$)/)
+    if (qrMatch) {
+      const module = qrMatch[1]
+      const recordId = Number(qrMatch[2])
+      emitLiveEvent({ topic: 'records', module, recordId, action, by })
+      emitLiveEvent({ topic: 'audit', module, recordId, action, by })
+      return
+    }
+
     if (pathname.startsWith('/api/qr') || pathname.startsWith('/api/printing')) {
       emitLiveEvent({ topic: 'records', action, by })
+      emitLiveEvent({ topic: 'settings', action, by })
       emitLiveEvent({ topic: 'audit', action, by })
       return
     }
@@ -169,11 +210,22 @@ export function liveEventsMiddleware(req, res, next) {
       return
     }
 
+    if (pathname === '/api/service/recalculate' || /^\/api\/barangays\/\d+\/merge$/.test(pathname)) {
+      emitLiveEvent({ topic: 'settings', action, by })
+      emitLiveEvent({ topic: 'records', action, by })
+      emitLiveEvent({ topic: 'za', action, by })
+      emitLiveEvent({ topic: 'audit', action, by })
+      return
+    }
+
     if (
       pathname.startsWith('/api/settings') ||
       pathname.startsWith('/api/barangays') ||
       pathname.startsWith('/api/classifications') ||
       pathname.startsWith('/api/signatories') ||
+      pathname.startsWith('/api/service') ||
+      pathname.startsWith('/api/verification') ||
+      pathname.startsWith('/api/assets') ||
       pathname.startsWith('/api/admin')
     ) {
       emitLiveEvent({ topic: 'settings', action, by })

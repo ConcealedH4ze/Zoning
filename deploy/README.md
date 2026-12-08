@@ -1,15 +1,12 @@
 # Running OCPDC Zoning as a service
 
-> **Windows office-LAN server (recommended for office-only use)?** Follow
-> [`windows/README.md`](windows/README.md) and run `deploy\windows\setup.ps1`.
->
-> **Publishing on the LGU's own domain over HTTPS?** Follow
-> [`INSTALL.md`](INSTALL.md) — it walks through the domain, HTTPS, nginx,
-> firewall and backups in plain language. This file only covers the manual
-> service templates.
+> **New server, or publishing on the LGU's own domain?** Follow
+> [`INSTALL.md`](INSTALL.md) first — it walks through the domain, HTTPS, nginx,
+> firewall and backups in plain language. This file only covers the systemd
+> service template.
 
-Pick one of the two templates below, adjust the paths and user, then test a
-restart while nobody is encoding.
+Adjust the paths and user in `deploy/zoning.service`, then test a restart while
+nobody is encoding.
 
 ## Linux (systemd)
 
@@ -23,23 +20,6 @@ journalctl -u zoning -f          # live log
 
 The unit restarts the server automatically after a crash. `WorkingDirectory`
 must be the folder that holds `server/`, `dist/` and `.env`.
-
-## Windows (Task Scheduler or NSSM)
-
-Task Scheduler: import `deploy/windows-task.xml` in Task Scheduler → **Create
-Task** → **Import**, then edit the paths and the account. The task runs at
-startup whether or not anyone signs in.
-
-NSSM alternative:
-
-```bat
-nssm install OCPDC-Zoning "C:\Program Files\nodejs\node.exe" "C:\zoning\server\index.js"
-nssm set OCPDC-Zoning AppDirectory "C:\zoning"
-nssm set OCPDC-Zoning Start SERVICE_AUTO_START
-nssm set OCPDC-Zoning AppStdout "C:\zoning\data\logs\server.log"
-nssm set OCPDC-Zoning AppStderr "C:\zoning\data\logs\server.log"
-nssm start OCPDC-Zoning
-```
 
 ## Checklist after installing
 
@@ -76,8 +56,10 @@ zoning.example.gov.ph {
 }
 ```
 
-Caddy obtains and renews the certificate automatically; nginx needs an
-equivalent `ssl_certificate` server block with `proxy_pass http://127.0.0.1:8080`.
+Caddy obtains and renews the certificate automatically and streams `/api/events`
+(real-time updates) out of the box; nginx needs an equivalent `ssl_certificate`
+server block with `proxy_pass http://127.0.0.1:8080` and a `location = /api/events`
+block with `proxy_buffering off;` and `proxy_read_timeout 24h;` (see `INSTALL.md`).
 Set `BASE_URL=https://zoning.example.gov.ph` in `.env` so printed QR codes use
 the public address. Session cookies are `SameSite=Lax` and not `Secure` because
 the app itself speaks HTTP; the proxy terminates TLS, so keep the app bound to

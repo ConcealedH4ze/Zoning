@@ -102,6 +102,13 @@ export default function MonitoringInspections() {
     }
   }, [])
 
+  useLiveRefresh(['settings'], () => {
+    api
+      .get('/lookups')
+      .then((result) => setLookups({ barangays: result.barangays || [] }))
+      .catch(() => {})
+  })
+
   const query = useMemo(() => {
     const params = new URLSearchParams()
     if (moduleFilter) params.set('module', moduleFilter)

@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { ArrowLeft, Printer } from 'lucide-react'
 import { api } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { MODULES } from '../modules.js'
 import { formatDate } from '../lib/format.js'
 import { BrandMark } from '../components/Shell.jsx'
@@ -16,6 +17,12 @@ export default function PrintLabel() {
   const canViewZa = Boolean(permissions?.canViewZaFields)
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
+  const [reloadKey, setReloadKey] = useState(0)
+  useLiveRefresh(['records'], () => setReloadKey((key) => key + 1), {
+    module: moduleKey,
+    recordId: id,
+    enabled: canViewRecords,
+  })
 
   useEffect(() => {
     let alive = true
@@ -31,7 +38,7 @@ export default function PrintLabel() {
     return () => {
       alive = false
     }
-  }, [moduleKey, id, canViewRecords])
+  }, [moduleKey, id, canViewRecords, reloadKey])
 
   if (!canViewRecords) {
     return (

@@ -2,9 +2,9 @@
 
 ## Introduction
 
-**OCPDC Zoning** is an offline-first web application built for the **Office of the City Planning and Development Coordinator (OCPDC)** of the City of Laoag, Ilocos Norte. It digitizes and centralizes the office's core zoning workflows—managing **Locational Clearances (LC)**, **Occupancy Permits (OP)**, **Zoning Certificates (ZC)**, and **business Monitoring** inspections—replacing scattered spreadsheets and manual tracking with a unified, role-based system.
+**OCPDC Zoning** is a web application built for the **Office of the City Planning and Development Coordinator (OCPDC)** of the City of Laoag, Ilocos Norte. It digitizes and centralizes the office's core zoning workflows—managing **Locational Clearances (LC)**, **Occupancy Permits (OP)**, **Zoning Certificates (ZC)**, and **business Monitoring** inspections—replacing scattered spreadsheets and manual tracking with a unified, role-based system.
 
-Staff can collaboratively encode records with automatic draft saving, track multiple official receipts per transaction, generate tamper-resistant QR codes for certificate verification, print official clearances and certificates directly onto blank paper or pre-printed forms, import and export Excel workbooks, and produce collection and compliance reports. The system runs entirely on a single office PC or small server on the LGU Laoag local network with no cloud services or external internet dependencies.
+Staff can collaboratively encode records with automatic draft saving, track multiple official receipts per transaction, generate tamper-resistant QR codes for certificate verification, print official clearances and certificates directly onto blank paper or pre-printed forms, import and export Excel workbooks, and produce collection and compliance reports. The system is deployed and hosted by LGU Laoag with no external cloud dependencies.
 
 ---
 
@@ -38,9 +38,9 @@ Staff can collaboratively encode records with automatic draft saving, track mult
 
 ## 2. Requirements
 
-- **Node.js 24 LTS or newer** on the office PC/server. The database uses Node’s built-in SQLite (`node:sqlite`), so there is no native module to compile.
-- Windows 10/11, or a small Linux server.
-- A fixed IP address or local hostname for the server (set by LGU IT).
+- **Node.js 24 LTS or newer** on the LGU server. The database uses Node’s built-in SQLite (`node:sqlite`), so there is no native module to compile.
+- Linux server (e.g. Ubuntu Server 24.04 LTS — see `deploy/INSTALL.md`).
+- A fixed IP address or domain configured by LGU IT.
 - A second drive or network folder for backups.
 - A modern browser (Chrome, Edge or Firefox) on each workstation.
 
@@ -92,12 +92,6 @@ On an empty database, the login page shows **“First-time setup”**.
 No account names or ZA assignments are hardcoded.
 
 No barangays are pre-loaded. The first LC or ZC that needs a barangay adds it inline; Settings does not hold the barangay list.
-
-### Windows notes
-
-- Allow inbound TCP port `8080` in Windows Defender Firewall (Private network), or change `PORT`.
-- To start automatically, create a Task Scheduler task at logon running `npm start` in this folder, or use a small service wrapper such as NSSM.
-- Keep the machine’s IP fixed (DHCP reservation) so bookmarks and QR codes keep working.
 
 ---
 

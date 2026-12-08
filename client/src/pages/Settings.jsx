@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Check, DatabaseBackup, HardDriveDownload, Pencil, Plus, ShieldCheck, X } from 'lucide-react'
 import { api, downloadFile, saveBlob } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { useToast } from '../lib/toast.jsx'
 import { formatDateTime } from '../lib/format.js'
 import { Alert, Badge, Button, Field, Input, PageHeader, SectionCard, Spinner, Textarea } from '../components/ui.jsx'
@@ -84,6 +85,34 @@ export default function Settings() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canManageClassifications, canManageBackups])
+
+  useLiveRefresh(
+    ['settings', 'records'],
+    () => {
+      if (canManageClassifications) {
+        loadLookups()
+        api
+          .get('/service/calendar')
+          .then((result) => setService(result))
+          .catch(() => {})
+        if (citationPanel) {
+          api
+            .get(`/classifications/${citationPanel.id}/citations`)
+            .then((result) => setCitationOverrides(result.citations || []))
+            .catch(() => {})
+        }
+      }
+      if (canManageBackups) {
+        api
+          .get('/verification')
+          .then((result) => setVerification(result))
+          .catch(() => {})
+      }
+    },
+    { enabled: canManageClassifications || canManageBackups },
+  )
+
+  useLiveRefresh(['backups'], loadBackups, { enabled: canManageBackups })
 
   const loadService = async () => {
     try {

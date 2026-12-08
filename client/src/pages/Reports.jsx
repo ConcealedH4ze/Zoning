@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { Download, Printer } from 'lucide-react'
 import { api, downloadFile, saveBlob } from '../lib/api.js'
 import { useAuth } from '../lib/auth.jsx'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { useToast } from '../lib/toast.jsx'
 import { Alert, PageHeader, SectionCard, SkeletonBlock } from '../components/ui.jsx'
 import { MODULE_LIST } from '../modules.js'
@@ -65,6 +66,8 @@ export default function Reports() {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
+  const [reloadKey, setReloadKey] = useState(0)
+  useLiveRefresh(['records', 'settings'], () => setReloadKey((key) => key + 1))
 
   useEffect(() => {
     let alive = true
@@ -80,7 +83,7 @@ export default function Reports() {
     return () => {
       alive = false
     }
-  }, [year])
+  }, [year, reloadKey])
 
   const exportModule = async (module) => {
     setBusy(module)

@@ -6,6 +6,7 @@ import { useToast } from '../lib/toast.jsx'
 import { MODULES } from '../modules.js'
 import { formatNumber, todayISO } from '../lib/format.js'
 import { mergeRemoteFields, useRecordAutosave, useRecordLive } from '../lib/live.js'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { useFocusParam } from '../lib/useFocusParam.js'
 import {
   Field,
@@ -214,6 +215,13 @@ export default function LCForm({ embedded = false, onClose }) {
       alive = false
     }
   }, [])
+
+  useLiveRefresh(['settings'], () => {
+    api
+      .get('/lookups')
+      .then((result) => setLookups(result))
+      .catch(() => {})
+  })
 
   useEffect(() => {
     let alive = true

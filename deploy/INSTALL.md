@@ -1,11 +1,5 @@
 # Putting the Zoning system online — a step-by-step guide
 
-> **Office-LAN Windows PC setup?** If you are running the server on an office
-> Windows PC with no public domain or internet exposure, use
-> [`windows/README.md`](windows/README.md) and `deploy\windows\setup.ps1`
-> instead. This guide covers the **deferred remote / HTTPS** deployment with a
-> public domain and nginx.
-
 This guide is written for someone who is not a server expert. Follow it in order.
 Every grey box is a command: copy the whole line, paste it into the server's black
 window (the "terminal"), and press **Enter**.
@@ -321,6 +315,22 @@ server {
     # Imports are capped at 15 MB in the app; allow a little more.
     client_max_body_size 20m;
 
+    # Real-time updates (Server-Sent Events) must stream immediately without
+    # nginx buffering or closing the long-lived connection.
+    location = /api/events {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+
+        proxy_buffering off;
+        proxy_cache off;
+        gzip off;
+        proxy_read_timeout 24h;
+    }
+
     location / {
         proxy_pass http://127.0.0.1:8080;
         proxy_http_version 1.1;
@@ -494,6 +504,7 @@ nothing.
 | QR opens `localhost` on a phone | `BASE_URL` is empty or wrong | Set `BASE_URL=https://zoning.laoag.gov.ph`, `sudo systemctl restart zoning`, **reprint** the label |
 | QR page says **"Not valid yet"** | That is correct for a draft, or an LC without a ZA decision | Finish the record; the ZA sets the Decision |
 | Excel import fails at the last step | The file is larger than the 20 MB nginx limit, or the sheet is wrong | Check `client_max_body_size 20m`; choose the matching sheet |
+| Live updates stay stuck on "Reconnecting" or need a manual refresh | nginx is buffering or closing `/api/events` | Confirm the `location = /api/events` block has `proxy_buffering off;`, `gzip off;` and `proxy_read_timeout 24h;`, then `sudo systemctl reload nginx` |
 | Certificate warning in the browser | Renewal failed, usually because port 80 was closed | `sudo certbot renew --dry-run`; open port 80 and try again |
 | "Port already in use" after starting by hand | The service is already running | Use `sudo systemctl restart zoning` instead of `npm start` |
 | Everything is slow for many users | One Node process serves everything | Check `uptime`; plan a RAM/CPU increase or ask for a capacity review |

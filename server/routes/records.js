@@ -504,7 +504,7 @@ export function recordRoutes(key) {
       const record = getRecord(key, id)
       if (!record) throw new HttpError(404, 'Record not found.')
       // Every record has a QR identity from its first save, drafts included.
-      res.json(await qrFor(key, record, { baseUrl: baseUrlFor(req), user: req.user }))
+      res.json(await qrFor(key, record, { baseUrl: baseUrlFor(req) }))
     }),
   )
 
@@ -535,7 +535,7 @@ export function recordRoutes(key) {
         record: redactRecord(key, record, req.user),
         warnings: mod.warn(record),
         activity: activityFor(key, id, req.user),
-        qr: await qrFor(key, record, { baseUrl: baseUrlFor(req), user: req.user }),
+        qr: await qrFor(key, record, { baseUrl: baseUrlFor(req) }),
         importSource: getImportSource(key, id, req.user),
         monitoringViews: key === 'monitoring' ? [] : monitoringViewsFor(key, id),
       })

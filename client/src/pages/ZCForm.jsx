@@ -7,6 +7,7 @@ import { useToast } from '../lib/toast.jsx'
 import { MODULES } from '../modules.js'
 import { cx, formatNumber, todayISO } from '../lib/format.js'
 import { mergeRemoteFields, useRecordAutosave, useRecordLive } from '../lib/live.js'
+import { useLiveRefresh } from '../lib/realtime.js'
 import { useFocusParam } from '../lib/useFocusParam.js'
 import { Alert, Button, DraftAttentionProvider, Field, Input, Select, SkeletonBlock, StatusBadge, Textarea } from '../components/ui.jsx'
 import { DocField, MoneyInput, NumberInput } from '../components/FormFields.jsx'
@@ -219,6 +220,13 @@ export default function ZCForm({ embedded = false, onClose }) {
       alive = false
     }
   }, [])
+
+  useLiveRefresh(['settings'], () => {
+    api
+      .get('/lookups')
+      .then((result) => setLookups(result))
+      .catch(() => {})
+  })
 
   useEffect(() => {
     let alive = true

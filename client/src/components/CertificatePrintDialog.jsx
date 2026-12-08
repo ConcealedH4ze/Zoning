@@ -71,12 +71,14 @@ export default function CertificatePrintDialog({ open, onClose, moduleKey, recor
   }, [documentInfo])
 
   useEffect(() => {
-    if (!open || !data || !supportsDocument) {
+    if (!open || !data || !supportsDocument || !documentReady) {
       setPdfUrl('')
       setPdfError('')
+      setPdfBusy(false)
       return undefined
     }
     let alive = true
+    let createdUrl = ''
     const params = new URLSearchParams()
     for (const [slot, value] of Object.entries(overrides)) {
       if (value) params.set(slot, value)
@@ -87,7 +89,8 @@ export default function CertificatePrintDialog({ open, onClose, moduleKey, recor
     downloadFile(`/printing/${moduleKey}/${recordId}/preview.pdf${query ? `?${query}` : ''}`)
       .then(({ blob }) => {
         if (!alive) return
-        setPdfUrl(URL.createObjectURL(blob))
+        createdUrl = URL.createObjectURL(blob)
+        setPdfUrl(createdUrl)
       })
       .catch((requestError) => {
         if (alive) setPdfError(requestError.message)
@@ -97,8 +100,9 @@ export default function CertificatePrintDialog({ open, onClose, moduleKey, recor
       })
     return () => {
       alive = false
+      if (createdUrl) URL.revokeObjectURL(createdUrl)
     }
-  }, [open, data, supportsDocument, moduleKey, recordId, overrides])
+  }, [open, data, supportsDocument, documentReady, moduleKey, recordId, overrides])
 
   const print = async () => {
     setBusy('pdf')

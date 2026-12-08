@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import bcrypt from 'bcryptjs'
 import { db } from './db.js'
 import { config } from './config.js'
+import { disconnectUserLiveClients } from './events.js'
 import { HttpError, nowIso } from './util.js'
 import { recordAudit } from './audit.js'
 
@@ -124,6 +125,7 @@ export function destroySession(req, res) {
 
 export function destroyUserSessions(userId) {
   db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId)
+  disconnectUserLiveClients(userId, { reason: 'revoked' })
 }
 
 function readSession(req) {
