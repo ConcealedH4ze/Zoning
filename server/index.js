@@ -10,6 +10,7 @@ import { closeAllLiveClients, liveEventsHandler, liveEventsMiddleware } from './
 import { cleanupImports } from './excel.js'
 import { cleanupQrScans } from './qr.js'
 import { backupHealth, startBackupScheduler } from './backup.js'
+import { runDemoSeed } from './demoSeed.js'
 import { HttpError, wrap } from './util.js'
 import accounts from './routes/accounts.js'
 import users from './routes/users.js'
@@ -214,6 +215,7 @@ app.use((err, req, res, next) => {
   res.status(status).json({ error: message, ...extra })
 })
 
+runDemoSeed()
 cleanupSessions()
 cleanupImports()
 cleanupQrScans()
